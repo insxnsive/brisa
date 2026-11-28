@@ -3,6 +3,8 @@
   <img src="src/Brisa/Assets/Brisa.png" width="112" alt="Brisa">
   
   <h1>Brisa VPN</h1>
+
+  <img src="https://count.getloli.com/@insxnsive%2Fbrisa?theme=rule34&padding=5&offset=0&align=center&scale=1&pixelated=1&darkmode=auto" alt="insxnsive/brisa" />
   
   <p><strong>O Discord passa pelo WireGuard e você tem tela de novo.</strong></p>
   
@@ -15,13 +17,6 @@
   
   [Baixar](https://github.com/insxnsive/brisa/releases) · [Instalar](#instalar) · [Recursos](#recursos) · [Uso](#uso) · [Requisitos](#requisitos) · [Documentação](#documentação) · [Licença](#licença) · [English](README.en.md)
 </div>
-
-<p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="https://i.imgur.com/8YCDiqr.png" />
-    <img src="https://i.imgur.com/8YCDiqr.png" alt="Website do Brisa https://insxnsive.github.io/brisa/ explicando a lógica do tunelamento dívido." width="460" />
-  </picture>
-</p>
 
 ## Instalar
 
