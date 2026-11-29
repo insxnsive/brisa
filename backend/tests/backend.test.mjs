@@ -2196,11 +2196,22 @@ test("normalizeProtonCertificateFailure keeps the structured session-invalid cod
 });
 
 test("an unsupported country keeps COUNTRY_UNAVAILABLE", async () => {
+  const ordinary = "no suitable servers found for countries: [IS]";
+  assert.deepEqual(
+    normalizeProtonCertificateFailure({ success: false, error: ordinary }, ordinary),
+    {
+      success: false,
+      code: "COUNTRY_UNAVAILABLE",
+      error: "No eligible server is available for this account and country. Choose another country or check the plan.",
+      retryable: false,
+    },
+  );
+  assert.equal(
+    normalizeProtonCertificateFailure({ success: false, code: "COUNTRY_UNAVAILABLE", error: ordinary }, "fallback").code,
+    "COUNTRY_UNAVAILABLE",
+  );
   const { backend } = harness({
-    generate: async () => normalizeProtonCertificateFailure(
-      { success: false, error: "nenhum candidato elegível na busca regional" },
-      "fallback",
-    ),
+    generate: async () => normalizeProtonCertificateFailure({ success: false, error: ordinary }, "fallback"),
   });
   const result = await backend.execute("optimize", { country: "IS" });
   assert.equal(result.success, false);

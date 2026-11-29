@@ -26,7 +26,9 @@ const SESSION_EXPIRED_RE =
   /\b(?:sess(?:a|ã)o (?:proton )?(?:expirada|inv[aá]lida)|session (?:expired|invalid)|not signed in)\b/i;
 
 const COUNTRY_UNAVAILABLE_RE =
-  /\b(?:nenhum (?:candidato|servidor)[^.]*eleg[ií]|no eligible (?:server|candidate)|no server[^.]*available|country[^.]*(?:unavailable|not supported))\b/i;
+  /\b(?:nenhum (?:candidato|servidor)[^.]*eleg[ií]|no eligible (?:server|candidate)|no suitable servers(?: found)?(?: for countries)?|no server[^.]*available|country[^.]*(?:unavailable|not supported))\b/i;
+
+const COUNTRY_UNAVAILABLE_MESSAGE = "No eligible server is available for this account and country. Choose another country or check the plan.";
 
 export const APP_VERSION_UNSUPPORTED_RE =
   /\b(?:authentication failed with code: 50(?:01|03|05)|proton no longer accepts this app version(?:\s*\(code 50(?:01|03|05)\))?)\b/i;
@@ -58,6 +60,14 @@ export function normalizeProtonCertificateFailure(
       success: false,
       code: "APP_VERSION_UNSUPPORTED",
       error: "Proton no longer accepts this version of Brisa.",
+      retryable: false,
+    };
+  }
+  if (fields.code === "COUNTRY_UNAVAILABLE") {
+    return {
+      success: false,
+      code: "COUNTRY_UNAVAILABLE",
+      error: COUNTRY_UNAVAILABLE_MESSAGE,
       retryable: false,
     };
   }
@@ -101,7 +111,7 @@ export function normalizeProtonCertificateFailure(
     return {
       success: false,
       code: "COUNTRY_UNAVAILABLE",
-      error: "No eligible server is available for this account and country. Choose another country or check the plan.",
+      error: COUNTRY_UNAVAILABLE_MESSAGE,
       retryable: false,
     };
   }

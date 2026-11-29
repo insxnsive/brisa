@@ -437,16 +437,26 @@ func pingRank(ping int) int {
 	return ping
 }
 
+// CountryUnavailableError reports an ordinary selection filtered down to zero
+// eligible servers. The typed error lets the JSON contract carry a stable code
+// instead of relying on the caller to match this English wording.
+type CountryUnavailableError struct {
+	Countries []string
+	Suffix    string
+}
+
+func (e *CountryUnavailableError) Error() string {
+	return fmt.Sprintf("no suitable servers found for countries: %v%s", e.Countries, e.Suffix)
+}
+
 func (s *ServerSelector) buildNoServersError() error {
-	errMsg := fmt.Sprintf("no suitable servers found for countries: %v", s.config.Countries)
-
+	suffix := ""
 	if s.config.SecureCoreOnly {
-		errMsg += " with Secure Core"
+		suffix = " with Secure Core"
 	} else if s.config.P2PServersOnly {
-		errMsg += " with P2P support"
+		suffix = " with P2P support"
 	}
-
-	return errors.New(errMsg)
+	return &CountryUnavailableError{Countries: s.config.Countries, Suffix: suffix}
 }
 
 // GetBestPhysicalServer returns the first online physical server, or nil if the

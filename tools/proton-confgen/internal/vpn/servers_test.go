@@ -2,6 +2,7 @@ package vpn
 
 import (
 	"encoding/base64"
+	"errors"
 	"fmt"
 	"testing"
 
@@ -353,6 +354,18 @@ func smartServer(name, exit, host string, load, score int) api.LogicalServer {
 }
 
 // G1: the exclusion is about where the machine is, not only the exit label.
+func TestNoServersErrorCarriesCountryUnavailableType(t *testing.T) {
+	selector := NewServerSelector(&config.Config{Countries: []string{"IS"}, SecureCoreOnly: true})
+	err := selector.buildNoServersError()
+	var countryErr *CountryUnavailableError
+	if !errors.As(err, &countryErr) {
+		t.Fatalf("buildNoServersError() = %T; want *CountryUnavailableError", err)
+	}
+	if got, want := err.Error(), "no suitable servers found for countries: [IS] with Secure Core"; got != want {
+		t.Fatalf("error = %q; want %q", got, want)
+	}
+}
+
 func TestExcludedHostCountryIsNotEligible(t *testing.T) {
 	hosted := smartServer("SV#43", "SV", "BR", 5, 1)
 	cfg := &config.Config{ExcludedCountries: []string{"BR"}}

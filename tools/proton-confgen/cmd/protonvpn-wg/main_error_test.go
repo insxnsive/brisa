@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"protonvpn-wg-confgen/internal/auth"
+	"protonvpn-wg-confgen/internal/vpn"
 )
 
 func TestJSONErrorResponseClassifiesAuthenticationFailures(t *testing.T) {
@@ -31,6 +32,16 @@ func TestJSONErrorResponseClassifiesAuthenticationFailures(t *testing.T) {
 				t.Fatalf("success = %v, want false", response["success"])
 			}
 		})
+	}
+}
+
+func TestJSONErrorResponseCarriesCountryUnavailable(t *testing.T) {
+	response := jsonErrorResponse(&vpn.CountryUnavailableError{Countries: []string{"IS"}})
+	if response["code"] != "COUNTRY_UNAVAILABLE" || response["retryable"] != false {
+		t.Fatalf("response = %v; want COUNTRY_UNAVAILABLE retryable=false", response)
+	}
+	if response["error"] != "no suitable servers found for countries: [IS]" {
+		t.Fatalf("error = %v; want the unchanged helper wording", response["error"])
 	}
 }
 
