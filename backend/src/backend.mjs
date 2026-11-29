@@ -34,6 +34,7 @@ const FAILURE_MESSAGES = Object.freeze({
   CONFIGURATION_ERROR: "The WireGuard profile could not be generated. Try another route.",
   APP_VERSION_UNSUPPORTED: "Proton no longer accepts this version of Brisa. Update Brisa or import a WireGuard .conf file.",
   INVALID_SESSION: "Your Proton session expired. Sign in again.",
+  COUNTRY_UNAVAILABLE: "No eligible server is available for this account and country. Choose another country or check the plan.",
   UNKNOWN: "The Proton operation failed. Try again.",
 });
 const safeFailure = code => FAILURE_MESSAGES[code] || "Operation failed. Try again.";
@@ -439,15 +440,15 @@ export function createBackend(deps, paths) {
     const currentUsername = await username();
     if (!operation.isCurrent()) return cancelled();
     if (!currentUsername) return { success: false, message: APP_MESSAGES.NOT_SIGNED_IN, code: "NOT_SIGNED_IN" };
-    let freeOnly = true;
+    let freeOnly;
     const planStartedAt = now();
     try {
       const plan = await deps.getPlan(paths.dataDir, currentUsername);
       if (!operation.isCurrent()) return cancelled();
-      freeOnly = !(plan?.success === true && plan.status === "premium");
-      // Recording only: a premium user whose lookup fails still falls back to free servers.
-      if (plan?.success !== true) note("plan", "PLAN_UNKNOWN", { freeOnly });
-    } catch { note("plan", "PLAN_LOOKUP_FAILED", { freeOnly: true }); }
+      freeOnly = plan?.success === true ? plan.status !== "premium" : undefined;
+      // A timeout or unknown plan must not restrict a paid account to free servers.
+      if (plan?.success !== true) note("plan", "PLAN_UNKNOWN", { freeOnly: freeOnly === true });
+    } catch { note("plan", "PLAN_LOOKUP_FAILED", { freeOnly: false }); }
     const planMs = Math.max(0, now() - planStartedAt);
     const generated = await deps.generate(paths.dataDir, {
       username: currentUsername,
@@ -676,7 +677,7 @@ export function createBackend(deps, paths) {
           if (!currentUsername) return { success: false, message: APP_MESSAGES.NOT_SIGNED_IN, code: "NOT_SIGNED_IN" };
           const plan = await deps.getPlan(paths.dataDir, currentUsername, controller.signal);
           if (controller.signal.aborted) return staleResult();
-          const freeOnly = !(plan?.success === true && plan.status === "premium");
+          const freeOnly = plan?.success === true ? plan.status !== "premium" : undefined;
           const summary = await deps.routePings(paths.dataDir, payload.countries, freeOnly, currentUsername, controller.signal);
           if (controller.signal.aborted) return staleResult();
           return { success: true, pings: summary?.pings ?? {}, unavailable: summary?.unavailable ?? [] };

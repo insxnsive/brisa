@@ -1198,14 +1198,20 @@ test("a cancel during the optimize guard stops before the scan begins", async ()
   assert.notEqual(after.code, "MUTATION_BUSY");
 });
 
-test("optimization uses own helper identity and freeOnly until a premium plan is known", async () => {
+test("optimization uses own helper identity and leaves freeOnly unset until a plan is known", async () => {
   const { backend, calls } = harness();
   const result = await backend.execute("optimize", { country: "nl" });
   assert.equal(result.success, true);
   const options = calls.find(call => call[0] === "generate")[1];
   assert.equal(options.username, "own-user");
   assert.equal(options.countries, "NL");
-  assert.equal(options.freeOnly, true);
+  assert.equal(options.freeOnly, undefined);
+});
+
+test("a known free plan still requests only free servers", async () => {
+  const { backend, calls } = harness({ getPlan: async () => ({ success: true, status: "free" }) });
+  assert.equal((await backend.execute("optimize", {})).success, true);
+  assert.equal(calls.find(call => call[0] === "generate")[1].freeOnly, true);
 });
 
 test("import validates an explicit absolute .conf and writes only sanitized native-owned data", async () => {
@@ -1558,12 +1564,12 @@ test("the diagnostics command appends recent events only when there are any", as
   assert.doesNotMatch(plain, /Events \(this session\):\n/);
 });
 
-test("a plan lookup failure is recorded and still falls back to free servers", async () => {
+test("a plan lookup failure is recorded without restricting paid accounts", async () => {
   const diag = createDiagnostics();
   const { backend, calls } = harness({ diag, getPlan: async () => { throw new Error("synthetic network failure"); } });
   const result = await backend.execute("optimize", {});
   assert.equal(result.success, true);
-  assert.equal(calls.find(c => c[0] === "generate")[1].freeOnly, true);
+  assert.equal(calls.find(c => c[0] === "generate")[1].freeOnly, undefined);
   assert.ok(diag.recent().some(line => line.includes("PLAN_LOOKUP_FAILED")));
   assert.doesNotMatch(JSON.stringify(diag.recent()), /synthetic network failure/);
 });
@@ -2182,6 +2188,23 @@ test("normalizeProtonCertificateFailure keeps the structured session-invalid cod
     normalizeProtonCertificateFailure({ success: false, error: "Sessão Proton expirada ou não encontrada." }, "fallback").code,
     "INVALID_SESSION",
   );
+  assert.equal(
+    normalizeProtonCertificateFailure({ success: false, error: "nenhum candidato elegível na busca regional" }, "fallback").code,
+    "COUNTRY_UNAVAILABLE",
+  );
+});
+
+test("an unsupported country keeps COUNTRY_UNAVAILABLE", async () => {
+  const { backend } = harness({
+    generate: async () => normalizeProtonCertificateFailure(
+      { success: false, error: "nenhum candidato elegível na busca regional" },
+      "fallback",
+    ),
+  });
+  const result = await backend.execute("optimize", { country: "IS" });
+  assert.equal(result.success, false);
+  assert.equal(result.code, "COUNTRY_UNAVAILABLE");
+  assert.match(result.message, /eligible server/i);
 });
 
 test("unstructured vendor prose never triggers APP_VERSION_UNSUPPORTED", () => {

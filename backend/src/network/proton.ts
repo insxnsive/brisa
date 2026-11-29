@@ -734,7 +734,7 @@ export async function generateOptimalProtonConfig(
   }
   if (options.speedTest) args.push('-speed-test');
 
-  if (options.freeOnly !== false) {
+  if (options.freeOnly === true) {
     args.push('-free-only');
   }
 

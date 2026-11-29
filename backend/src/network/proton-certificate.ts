@@ -8,7 +8,8 @@ export type ProtonCertificateErrorCode =
   | "INVALID_SESSION"
   | "SESSION_PERSISTENCE"
   | "NETWORK_ERROR"
-  | "TIMEOUT";
+  | "TIMEOUT"
+  | "COUNTRY_UNAVAILABLE";
 
 const SAFE_FAILURE_CODES = new Set<ProtonCertificateErrorCode>([
   "CAPTCHA_REQUIRED",
@@ -18,10 +19,14 @@ const SAFE_FAILURE_CODES = new Set<ProtonCertificateErrorCode>([
   "SESSION_PERSISTENCE",
   "NETWORK_ERROR",
   "TIMEOUT",
+  "COUNTRY_UNAVAILABLE",
 ]);
 
 const SESSION_EXPIRED_RE =
   /\b(?:sess(?:a|ã)o (?:proton )?(?:expirada|inv[aá]lida)|session (?:expired|invalid)|not signed in)\b/i;
+
+const COUNTRY_UNAVAILABLE_RE =
+  /\b(?:nenhum (?:candidato|servidor)[^.]*eleg[ií]|no eligible (?:server|candidate)|no server[^.]*available|country[^.]*(?:unavailable|not supported))\b/i;
 
 export const APP_VERSION_UNSUPPORTED_RE =
   /\b(?:authentication failed with code: 50(?:01|03|05)|proton no longer accepts this app version(?:\s*\(code 50(?:01|03|05)\))?)\b/i;
@@ -89,6 +94,14 @@ export function normalizeProtonCertificateFailure(
       success: false,
       code: "INVALID_SESSION",
       error: "The Proton session expired. Sign in again.",
+      retryable: false,
+    };
+  }
+  if (COUNTRY_UNAVAILABLE_RE.test(raw)) {
+    return {
+      success: false,
+      code: "COUNTRY_UNAVAILABLE",
+      error: "No eligible server is available for this account and country. Choose another country or check the plan.",
       retryable: false,
     };
   }
