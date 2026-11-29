@@ -134,7 +134,46 @@ export function assertPrivateDirectorySync(target) {
   }
 }
 
-export function assertPrivateDataTreeSync(root) {  if (process.platform !== 'win32') throw new Error('Brisa private data requires Windows NTFS ACLs.');
+// Verify a managed chain from a trusted app base to one destination. The base may
+// inherit installer grants, but every component Brisa created below it must keep
+// only the current user, SYSTEM and Administrators. The elevated WireSock writer
+// receives paths below this chain, so an unrelated parent grant is a refusal.
+export function assertPrivateDirectoryChainSync(base, target) {
+  if (process.platform !== 'win32') throw new Error('Brisa private data requires Windows NTFS ACLs.');
+  try {
+    const resolvedBase = path.resolve(base);
+    const resolvedTarget = path.resolve(target);
+    const relative = path.relative(resolvedBase, resolvedTarget);
+    if (path.isAbsolute(relative) || relative === '..' || relative.startsWith(`..${path.sep}`)) throw new Error(PRIVATE_ERROR);
+    const baseStat = fs.lstatSync(resolvedBase);
+    if (baseStat.isSymbolicLink() || !baseStat.isDirectory()) throw new Error(PRIVATE_ERROR);
+    let ancestor = resolvedBase;
+    while (ancestor !== path.dirname(ancestor)) {
+      if (fs.lstatSync(ancestor).isSymbolicLink()) throw new Error(PRIVATE_ERROR);
+      ancestor = path.dirname(ancestor);
+    }
+    const baseRecord = readAclRecordsSync([resolvedBase]);
+    if (!validateTrustedRecords(baseRecord.records, baseRecord.currentUserSid)) throw new Error(PRIVATE_ERROR);
+    if (!relative) return;
+    const components = [];
+    let current = resolvedTarget;
+    while (current.toLowerCase() !== resolvedBase.toLowerCase()) {
+      const stat = fs.lstatSync(current);
+      if (stat.isSymbolicLink() || !stat.isDirectory()) throw new Error(PRIVATE_ERROR);
+      components.unshift(current);
+      const parent = path.dirname(current);
+      if (parent === current) throw new Error(PRIVATE_ERROR);
+      current = parent;
+    }
+    const parsed = readAclRecordsSync(components);
+    if (!validateAclRecords(parsed.records, parsed.currentUserSid)) throw new Error(PRIVATE_ERROR);
+  } catch {
+    throw new Error(PRIVATE_ERROR);
+  }
+}
+
+export function assertPrivateDataTreeSync(root) {
+  if (process.platform !== 'win32') throw new Error('Brisa private data requires Windows NTFS ACLs.');
   try {
     const resolved = path.resolve(root);
     const paths = [];

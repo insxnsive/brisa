@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import test from 'node:test';
-import { assertPrivateDataTreeSync, secureNewPrivateDirectorySync, securePrivateFileSync, validateAclRecords, validateTrustedRecords } from '../src/private-data.mjs';
+import { assertPrivateDataTreeSync, assertPrivateDirectoryChainSync, secureNewPrivateDirectorySync, securePrivateFileSync, validateAclRecords, validateTrustedRecords } from '../src/private-data.mjs';
 
 const scratch = process.env.TMPDIR || os.tmpdir();
 const safeError = /Brisa data directory is not private\./;
@@ -69,6 +69,30 @@ test('new private directory accepts an Administrators owner when running elevate
     assert.doesNotThrow(() => secureNewPrivateDirectorySync(child));
     assert.doesNotThrow(() => assertPrivateDataTreeSync(child));
   } finally { fs.rmSync(root, { recursive: true, force: true }); }
+});
+
+test('managed chain accepts a trusted base and safe components, rejects a broad intermediate parent', { skip: process.platform !== 'win32' }, () => {
+  fs.mkdirSync(scratch, { recursive: true });
+  const root = fs.mkdtempSync(path.join(scratch, 'brisa-chain-'));
+  const icacls = (...args) => execFileSync('icacls.exe', args, { encoding: 'utf8', timeout: 5000, windowsHide: true });
+  try {
+    const base = path.join(root, 'app');
+    fs.mkdirSync(base);
+    const logs = path.join(base, 'logs');
+    fs.mkdirSync(logs);
+    secureNewPrivateDirectorySync(logs);
+    const leaf = path.join(logs, 'wiresock');
+    fs.mkdirSync(leaf);
+    secureNewPrivateDirectorySync(leaf);
+
+    // The base may inherit installer grants; only the components below it are strict.
+    assert.doesNotThrow(() => assertPrivateDirectoryChainSync(base, leaf));
+
+    icacls(logs, '/grant', '*S-1-5-32-545:(DC)');
+    assert.throws(() => assertPrivateDirectoryChainSync(base, leaf), safeError);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
 });
 
 test('NTFS readback accepts a private parent and child, rejects broad parent and file grants', { skip: process.platform !== 'win32' }, () => {
