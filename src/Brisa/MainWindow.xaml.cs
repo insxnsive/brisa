@@ -1225,21 +1225,21 @@ public partial class MainWindow : Window
         e.Cancel = true;
         if (!_explicitExit && _smokeOutput is null && !_terminalBackendFailure)
         {
-            if (_currentPage is AccountView || _returnHomeTask is { IsCompleted: false }) await ReturnHomeAsync();
+            if (_currentPage is not null || _returnHomeTask is { IsCompleted: false }) await ReturnHomeAsync();
             if (!_closing && !_canClose) Hide();
             return;
         }
         if (_closing) return;
         _closing = true;
+        var page = _currentPage;
         var mayBeActive = _nativeOperationMayBeActive || _state.Snapshot?.HasOwnedTunnel == true || _state.Phase == ConnectionPhase.Connecting;
         _lifetime.Cancel();
         var acquired = false;
         try
         {
-            if (_currentPage is IAsyncDisposable disposable) await disposable.DisposeAsync();
             // ExitGuard performs the final native cancel only after active work has joined.
             acquired = await _operation.WaitAsync(TimeSpan.FromSeconds(15));
-            if (!acquired) throw new InvalidOperationException("The current operation is still stopping. Please try exiting again.");
+            if (!acquired) throw new InvalidOperationException(LocalizationManager.Current["ServiceStoppingRetry"]);
             var decision = await ExitGuard.DecideAsync(_backend, mayBeActive);
             var safeToApplyUpdate = decision.SafeToApplyUpdate;
             if (decision.Warning is { } warning && !_exitConfirm(warning))
@@ -1248,6 +1248,7 @@ public partial class MainWindow : Window
                 _lifetime.Dispose(); _lifetime = new();
                 return;
             }
+            if (page is IAsyncDisposable disposable) await disposable.DisposeAsync();
             await _backend.DisposeAsync();
             if (_updates is not null) await _updates.DisposeAsync();
             if (_notifications is not null) await _notifications.DisposeAsync();
