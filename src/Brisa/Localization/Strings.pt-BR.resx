@@ -250,4 +250,6 @@
   <data name="NotificationsKindRelease" xml:space="preserve"><value>Versão</value></data>
   <data name="NotificationsKindSecurity" xml:space="preserve"><value>Segurança</value></data>
   <data name="NotificationsOpenLink" xml:space="preserve"><value>Abrir link</value></data>
+  <data name="SignInRequiredFields" xml:space="preserve"><value>Informe seu usuário e senha do Proton.</value></data>
+  <data name="Backend.VERIFICATION_REJECTED" xml:space="preserve"><value>O endereço de verificação foi recusado.</value></data>
 </root>
