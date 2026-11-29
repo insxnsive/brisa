@@ -383,18 +383,25 @@ export async function getSavedSessionUsername(installDir: string): Promise<strin
     if (!username) return '';
     // A saved username alone does not mean the session is still valid. Keep the value on
     // transport or helper failures, but clear it when the helper explicitly reports expiry.
-    const check = await runConfgen({
-      args: [
-        '-username',
-        username,
-        '-session-file',
-        sessionFile,
-        '-check-session',
-        '-json',
-      ],
-      timeoutMs: 10_000,
-      exePath,
-    });
+    let check;
+    try {
+      check = await runConfgen({
+        args: [
+          '-username',
+          username,
+          '-session-file',
+          sessionFile,
+          '-check-session',
+          '-json',
+        ],
+        timeoutMs: 10_000,
+        exePath,
+      });
+    } catch {
+      // A helper that could not launch, crashed, or timed out says nothing about the
+      // credentials. Only an explicit expiry from a completed check may clear them.
+      return username;
+    }
     if (check.code === 0 && check.json && check.json.valid !== true && check.json.code === 'INVALID_SESSION' && check.json.retryable !== true) return '';
     return username;
   } catch {
