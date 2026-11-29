@@ -368,6 +368,9 @@ export async function getSavedSessionUsername(installDir: string): Promise<strin
     ensureInstallDir(installDir);
     const exePath = await ensureProtonConfgen(installDir);
     const sessionFile = getProtonSessionFile(installDir);
+    // The Account view refreshes through a five-second snapshot budget. Keep the local
+    // identity read and the best-effort verification inside that budget; a slow check is
+    // a transient failure, so the cached identity stays valid for the next refresh.
     const res = await runConfgen({
       args: [
         '-session-file',
@@ -375,7 +378,7 @@ export async function getSavedSessionUsername(installDir: string): Promise<strin
         '-session-username',
         '-json',
       ],
-      timeoutMs: 10_000,
+      timeoutMs: 1_500,
       exePath,
     });
     if (res.code !== 0 || res.json?.success !== true || typeof res.json.username !== 'string') return '';
@@ -394,7 +397,7 @@ export async function getSavedSessionUsername(installDir: string): Promise<strin
           '-check-session',
           '-json',
         ],
-        timeoutMs: 10_000,
+        timeoutMs: 1_500,
         exePath,
       });
     } catch {
