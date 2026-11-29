@@ -1,5 +1,6 @@
 import { execFile } from "node:child_process";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 
@@ -10,13 +11,13 @@ import { classifyStartResult, WireSockStartError } from "./wiresock-start-result
 import { ensureWireSockCandidate, inspectWireSockAsync, learnCandidateLease, type WireSockCandidateLease } from "./network/vpn-windows.ts";
 import { formatAllowedApps, sanitizeWireGuardConfig, validateWireGuardConfig } from "./network/vpn-types.ts";
 
-export function nativeDirectScript(executable: string, configPath: string, resultPath: string, cancelPath: string): string {
+export function nativeDirectScript(executable: string, configPath: string, resultPath: string, cancelPath: string, stdoutPath = `${resultPath}.stdout`, stderrPath = `${resultPath}.stderr`): string {
   const literal = quotePowerShell;
   return `\uFEFF$ErrorActionPreference='Stop'
 $resultPath=${literal(resultPath)}
 $cancelPath=${literal(cancelPath)}
-$stdoutPath=${literal(`${resultPath}.stdout`)}
-$stderrPath=${literal(`${resultPath}.stderr`)}
+$stdoutPath=${literal(stdoutPath)}
+$stderrPath=${literal(stderrPath)}
 function Complete([int]$code,[string]$detail){
   try { [IO.File]::WriteAllText(($resultPath+'.tmp'),("$code"+[Environment]::NewLine+"$detail"),[Text.UTF8Encoding]::new($false)); Move-Item -LiteralPath ($resultPath+'.tmp') -Destination $resultPath -Force } catch {}
   exit $code
@@ -112,6 +113,11 @@ export async function startNativeWireSock(configPath: string, rawConfig: string,
   const scriptPath = `${target}.${nonce}.ps1`;
   const resultPath = `${target}.${nonce}.result`;
   const cancelPath = `${target}.${nonce}.cancel`;
+  // The running child owns its redirected stdout/stderr handles for its whole lifetime.
+  // Keep those logs outside native-data so a snapshot or restart can still migrate it.
+  const logDir = path.join(os.tmpdir(), "brisa-wiresock-logs");
+  const stdoutPath = path.join(logDir, `${nonce}.stdout`);
+  const stderrPath = path.join(logDir, `${nonce}.stderr`);
   let cancellationMarked = false;
   let execFailure: ExecFailure | null = null;
   const settleController = new AbortController();
@@ -121,6 +127,7 @@ export async function startNativeWireSock(configPath: string, rawConfig: string,
     try { fs.writeFileSync(cancelPath, "cancelled", { encoding: "utf8", mode: 0o600, flag: "wx" }); } catch {}
   };
   fs.mkdirSync(path.dirname(target), { recursive: true });
+  fs.mkdirSync(logDir, { recursive: true });
   // Marcadores de cancelamento de tentativas anteriores ficam para sempre. A idade mínima é maior
   // que o prazo do wrapper (100 s) somado ao do runPowerShell (120 s), então um worker elevado
   // atrasado ainda encontra o próprio marcador.
@@ -141,7 +148,7 @@ export async function startNativeWireSock(configPath: string, rawConfig: string,
     fs.writeFileSync(staging, sanitizeWireGuardConfig(rawConfig, formatAllowedApps(allowedAppPaths)), { encoding: "utf8", mode: 0o600, flag: "wx" });
     fs.rmSync(target, { force: true });
     fs.renameSync(staging, target);
-    fs.writeFileSync(scriptPath, nativeDirectScript(candidate.executable, target, resultPath, cancelPath), { encoding: "utf8", mode: 0o600, flag: "wx" });
+    fs.writeFileSync(scriptPath, nativeDirectScript(candidate.executable, target, resultPath, cancelPath, stdoutPath, stderrPath), { encoding: "utf8", mode: 0o600, flag: "wx" });
     if (signal?.aborted) markCancelled();
     try { await runPowerShell(elevatedPowerShellFileArgs(scriptPath, resultPath)); }
     catch (failure) { execFailure = failure as ExecFailure; markCancelled(); }
@@ -156,7 +163,7 @@ export async function startNativeWireSock(configPath: string, rawConfig: string,
     settled.catch(() => {});
   } finally {
     signal?.removeEventListener("abort", markCancelled);
-    for (const file of [staging, scriptPath, resultPath, `${resultPath}.tmp`, cancelPath, `${resultPath}.stdout`, `${resultPath}.stderr`]) {
+    for (const file of [staging, scriptPath, resultPath, `${resultPath}.tmp`, cancelPath, stdoutPath, stderrPath]) {
       if (file === cancelPath && cancellationMarked) continue; // A delayed UAC worker must still see cancellation.
       try { fs.rmSync(file, { force: true }); } catch {}
     }

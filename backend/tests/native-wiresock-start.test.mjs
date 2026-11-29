@@ -132,6 +132,7 @@ function nativeHarness({ after = deferred(), beforeActive = false, verdictOk = t
   };
   const deps = {
     process: { platform: "win32", arch: "x64", pid: 123, env: {} }, fs: fakeFs, path: path.win32,
+    os: { tmpdir: () => String.raw`C:\temp` },
     execFile: (_file, _args, _options, callback) => { wrapper.promise.then(() => callback(null)); },
     elevatedPowerShellFileArgs: () => [], quotePowerShell: value => `'${value}'`,
     WireSockSetupError: class extends Error {},
@@ -162,6 +163,13 @@ function nativeHarness({ after = deferred(), beforeActive = false, verdictOk = t
 }
 const turn = () => new Promise(resolve => setImmediate(resolve));
 const confirmed = { reliable: true, active: true, owned: true };
+
+test("native WireSock child logs stay outside the private data directory", () => {
+  assert.match(source, /os\.tmpdir\(\)/);
+  assert.match(source, /brisa-wiresock-logs/);
+  assert.match(source, /nativeDirectScript\(candidate\.executable, target, resultPath, cancelPath, stdoutPath, stderrPath\)/);
+  assert.match(source, /stdoutPath, stderrPath\]/);
+});
 
 test("speed N3 starts settling only after successful wrapper and overlaps inspection", async () => {
   const h = nativeHarness();
