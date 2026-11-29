@@ -2,8 +2,11 @@ package vpn
 
 import (
 	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"testing"
 
 	"protonvpn-wg-confgen/internal/api"
@@ -363,6 +366,70 @@ func TestNoServersErrorCarriesCountryUnavailableType(t *testing.T) {
 	}
 	if got, want := err.Error(), "no suitable servers found for countries: [IS] with Secure Core"; got != want {
 		t.Fatalf("error = %q; want %q", got, want)
+	}
+}
+
+func TestAllowFreeFallbackUsesFreeOnlyWhenPaidHasNoRoute(t *testing.T) {
+	paid := server("US", api.TierPlus, 0)
+	free := server("IS", api.TierFree, 0)
+
+	cfg := &config.Config{Countries: []string{"IS"}, AllowFreeFallback: true}
+	got := EligibleServers(cfg, []api.LogicalServer{paid, free})
+	if len(got) != 1 || got[0].Tier != api.TierFree {
+		t.Fatalf("fallback country IS = %v; want the Free server", got)
+	}
+
+	// With a paid route available, the fallback must not widen paid selection.
+	cfg.Countries = nil
+	got = EligibleServers(cfg, []api.LogicalServer{paid, free})
+	if len(got) != 1 || got[0].Name != paid.Name {
+		t.Fatalf("paid-first selection = %v; want only %s", got, paid.Name)
+	}
+
+	// An explicit Free request still excludes paid tiers.
+	cfg = &config.Config{FreeOnly: true, AllowFreeFallback: true}
+	got = EligibleServers(cfg, []api.LogicalServer{paid, free})
+	if len(got) != 1 || got[0].Tier != api.TierFree {
+		t.Fatalf("free-only with fallback = %v; want only the Free server", got)
+	}
+}
+
+func TestAllowFreeFallbackLeavesFreeCountryUsableDuringPlanOutage(t *testing.T) {
+	list := []api.LogicalServer{server("US", api.TierFree, 0), server("CH", api.TierPlus, 0)}
+	stub := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case constants.VPNSettingsPath:
+			http.Error(w, "synthetic plan endpoint outage", http.StatusServiceUnavailable)
+		case constants.LogicalsPath:
+			_ = json.NewEncoder(w).Encode(api.LogicalsResponse{Code: 1000, LogicalServers: list})
+		default:
+			t.Errorf("unexpected API route %s", r.URL.Path)
+			http.NotFound(w, r)
+		}
+	}))
+	defer stub.Close()
+
+	cfg := &config.Config{APIURL: stub.URL, Countries: []string{"US"}, AllowFreeFallback: true}
+	client := NewClient(cfg, &api.Session{})
+	if _, err := client.GetAccountPlan(); err == nil {
+		t.Fatal("expected plan failure")
+	}
+	servers, err := client.GetServers()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := EligibleServers(cfg, servers); len(got) != 1 || got[0].Tier != api.TierFree {
+		t.Fatalf("fallback preview = %v; want the Free US server", got)
+	}
+	selected, err := NewServerSelector(cfg).SelectBest(servers)
+	if err != nil || selected.Tier != api.TierFree {
+		t.Fatalf("fallback selection = %v, %v; want the Free US server", selected, err)
+	}
+
+	// A paid route in the requested country still wins before any Free fallback.
+	cfg.Countries = []string{"CH"}
+	if got := EligibleServers(cfg, servers); len(got) != 1 || got[0].Tier == api.TierFree {
+		t.Fatalf("paid country preview = %v; want only the paid server", got)
 	}
 }
 

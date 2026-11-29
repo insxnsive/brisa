@@ -28,7 +28,7 @@ const bundledProton = await build({
   logLevel: "silent",
   define: { "import.meta.url": JSON.stringify(pathToFileURL(protonEntry).href) },
 });
-const { classifyProtonError, generateOptimalProtonConfig, loginProton } = await import(
+const { classifyProtonError, generateOptimalProtonConfig, getRoutePings, loginProton } = await import(
   `data:text/javascript;base64,${Buffer.from(bundledProton.outputFiles[0].text).toString("base64")}`
 );
 
@@ -1226,12 +1226,42 @@ test("optimization uses own helper identity and leaves freeOnly unset until a pl
   assert.equal(options.username, "own-user");
   assert.equal(options.countries, "NL");
   assert.equal(options.freeOnly, undefined);
+  assert.equal(options.allowFreeFallback, true);
 });
 
 test("a known free plan still requests only free servers", async () => {
   const { backend, calls } = harness({ getPlan: async () => ({ success: true, status: "free" }) });
   assert.equal((await backend.execute("optimize", {})).success, true);
   assert.equal(calls.find(call => call[0] === "generate")[1].freeOnly, true);
+  assert.equal(calls.find(call => call[0] === "generate")[1].allowFreeFallback, false);
+});
+
+test("the helper gets a paid-first free fallback only when the tier is unknown", async () => {
+  const fallbackCalls = [];
+  await withMockedProtonHelper(
+    { code: 1, stdout: JSON.stringify({ success: false, code: "COUNTRY_UNAVAILABLE" }) + "\n" },
+    installDir => generateOptimalProtonConfig(installDir, { username: "u", allowFreeFallback: true }),
+    fallbackCalls,
+  );
+  assert.equal(fallbackCalls[0][1].includes("-allow-free-fallback"), true);
+  assert.equal(fallbackCalls[0][1].includes("-free-only"), false);
+
+  const freeCalls = [];
+  await withMockedProtonHelper(
+    { code: 1, stdout: JSON.stringify({ success: false, code: "COUNTRY_UNAVAILABLE" }) + "\n" },
+    installDir => generateOptimalProtonConfig(installDir, { username: "u", freeOnly: true, allowFreeFallback: true }),
+    freeCalls,
+  );
+  assert.equal(freeCalls[0][1].includes("-free-only"), true);
+  assert.equal(freeCalls[0][1].includes("-allow-free-fallback"), false);
+
+  const previewCalls = [];
+  await withMockedProtonHelper(
+    { code: 0, stdout: "[]\n" },
+    installDir => getRoutePings(installDir, { username: "u", countries: ["IS"], allowFreeFallback: true }),
+    previewCalls,
+  );
+  assert.equal(previewCalls[0][1].includes("-allow-free-fallback"), true);
 });
 
 test("import validates an explicit absolute .conf and writes only sanitized native-owned data", async () => {
@@ -1590,6 +1620,7 @@ test("a plan lookup failure is recorded without restricting paid accounts", asyn
   const result = await backend.execute("optimize", {});
   assert.equal(result.success, true);
   assert.equal(calls.find(c => c[0] === "generate")[1].freeOnly, undefined);
+  assert.equal(calls.find(c => c[0] === "generate")[1].allowFreeFallback, true);
   assert.ok(diag.recent().some(line => line.includes("PLAN_LOOKUP_FAILED")));
   assert.doesNotMatch(JSON.stringify(diag.recent()), /synthetic network failure/);
 });
@@ -1605,8 +1636,10 @@ test("a confirmed free plan survives a later plan lookup failure", async () => {
   });
   assert.equal((await backend.execute("optimize", {})).success, true);
   assert.equal(calls.filter(c => c[0] === "generate")[0][1].freeOnly, true);
+  assert.equal(calls.filter(c => c[0] === "generate")[0][1].allowFreeFallback, false);
   assert.equal((await backend.execute("optimize", {})).success, true);
   assert.equal(calls.filter(c => c[0] === "generate")[1][1].freeOnly, true);
+  assert.equal(calls.filter(c => c[0] === "generate")[1][1].allowFreeFallback, false);
 });
 
 test("a confirmed premium plan stays paid-only during a later lookup failure", async () => {
@@ -1632,11 +1665,27 @@ test("route previews reuse the confirmed free tier during a lookup failure", asy
       lookups += 1;
       return lookups === 1 ? { success: true, status: "free" } : { success: false, status: "unknown" };
     },
-    routePings: async (_dir, _countries, freeOnly) => { seen.push(freeOnly); return { pings: {}, unavailable: [] }; },
+    routePings: async (_dir, _countries, freeOnly, _username, _signal, allowFreeFallback) => {
+      seen.push([freeOnly, allowFreeFallback]);
+      return { pings: {}, unavailable: [] };
+    },
   });
   assert.equal((await backend.execute("routePings", { countries: ["IS"] })).success, true);
   assert.equal((await backend.execute("routePings", { countries: ["IS"] })).success, true);
-  assert.deepEqual(seen, [true, true]);
+  assert.deepEqual(seen, [[true, false], [true, false]]);
+});
+
+test("a cold plan failure asks route previews for a paid first free fallback", async () => {
+  let allowFreeFallback;
+  const { backend } = harness({
+    getPlan: async () => ({ success: false, status: "unknown" }),
+    routePings: async (_dir, _countries, _freeOnly, _username, _signal, allow) => {
+      allowFreeFallback = allow;
+      return { pings: {}, unavailable: [] };
+    },
+  });
+  assert.equal((await backend.execute("routePings", { countries: ["IS"] })).success, true);
+  assert.equal(allowFreeFallback, true);
 });
 
 test("a rejected profile is recorded with its own code", async () => {
@@ -2140,7 +2189,7 @@ const APP_VERSION_UNSUPPORTED_EXPECTED_MESSAGE =
   "Proton no longer accepts this version of Brisa. Update Brisa or import a WireGuard .conf file.";
 const CONTROLLED_CERT_VERSION_ERROR = "Proton no longer accepts this version of Brisa.";
 
-async function withMockedProtonHelper(reply, fn) {
+async function withMockedProtonHelper(reply, fn, calls = null) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "brisa-proton-test-"));
   const helper = path.join(root, "extra", "proton-confgen", process.platform === "win32" ? "proton-confgen.exe" : "proton-confgen");
   fs.mkdirSync(path.dirname(helper), { recursive: true });
@@ -2148,7 +2197,8 @@ async function withMockedProtonHelper(reply, fn) {
   const hadResourcesPath = Object.prototype.hasOwnProperty.call(process, "resourcesPath");
   const prevResourcesPath = process.resourcesPath;
   Object.defineProperty(process, "resourcesPath", { value: root, configurable: true });
-  mock.method(childProcess, "spawn", () => {
+  mock.method(childProcess, "spawn", (...args) => {
+    calls?.push(args);
     const child = new EventEmitter();
     child.stdout = new EventEmitter();
     child.stderr = new EventEmitter();

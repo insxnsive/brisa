@@ -30,10 +30,20 @@ func NewServerSelector(cfg *config.Config) *ServerSelector {
 // EligibleServers returns the online servers matching the configured filters,
 // preserving input order. An empty country list matches every country, which is
 // what the listing mode uses; selection always has at least one country set.
+// With AllowFreeFallback, a paid-only pass runs first and Free servers are used
+// only when that pass has no eligible route.
 func EligibleServers(cfg *config.Config, servers []api.LogicalServer) []api.LogicalServer {
+	filtered := eligibleServersForTier(cfg, servers, cfg.FreeOnly)
+	if len(filtered) == 0 && cfg.AllowFreeFallback && !cfg.FreeOnly {
+		filtered = eligibleServersForTier(cfg, servers, true)
+	}
+	return filtered
+}
+
+func eligibleServersForTier(cfg *config.Config, servers []api.LogicalServer, freeOnly bool) []api.LogicalServer {
 	filtered := make([]api.LogicalServer, 0, len(servers))
 	for i := range servers {
-		if isEligible(cfg, &servers[i]) {
+		if isEligibleWithTier(cfg, &servers[i], freeOnly) {
 			filtered = append(filtered, servers[i])
 		}
 	}
@@ -41,11 +51,16 @@ func EligibleServers(cfg *config.Config, servers []api.LogicalServer) []api.Logi
 }
 
 func isEligible(cfg *config.Config, server *api.LogicalServer) bool {
+	return isEligibleWithTier(cfg, server, cfg.FreeOnly)
+}
+
+func isEligibleWithTier(cfg *config.Config, server *api.LogicalServer, freeOnly bool) bool {
 	if server.Status != constants.StatusOnline || len(server.Servers) == 0 {
 		return false
 	}
-	// Free tier is opt-in: -free-only selects it exclusively, otherwise it is excluded.
-	if cfg.FreeOnly != (server.Tier == api.TierFree) {
+	// Free tier is opt-in: -free-only selects it exclusively, otherwise it is excluded
+	// unless the caller asked for a paid-first Free fallback.
+	if freeOnly != (server.Tier == api.TierFree) {
 		return false
 	}
 	// Exclusions are about the physical path, so a Smart Routing host counts too:
@@ -58,7 +73,7 @@ func isEligible(cfg *config.Config, server *api.LogicalServer) bool {
 		return false
 	}
 	// The P2P filter does not apply to Secure Core or Free tier selections.
-	if cfg.P2PServersOnly && !cfg.SecureCoreOnly && !cfg.FreeOnly && server.Features&api.FeatureP2P == 0 {
+	if cfg.P2PServersOnly && !cfg.SecureCoreOnly && !freeOnly && server.Features&api.FeatureP2P == 0 {
 		return false
 	}
 	return !cfg.SecureCoreOnly || server.Features&api.FeatureSecureCore != 0

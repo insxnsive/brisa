@@ -474,6 +474,7 @@ export function createBackend(deps, paths) {
       username: currentUsername,
       countries: payload.country ? payload.country.toUpperCase() : undefined,
       freeOnly,
+      allowFreeFallback: freeOnly === undefined,
       autoPing: true,
       signal: operation.controller.signal,
       humanVerificationToken: payload.humanVerificationToken,
@@ -706,7 +707,7 @@ export function createBackend(deps, paths) {
           const plan = await lookupPlan(currentUsername, controller.signal);
           if (controller.signal.aborted) return staleResult();
           const freeOnly = plan.freeOnly;
-          const summary = await deps.routePings(paths.dataDir, payload.countries, freeOnly, currentUsername, controller.signal);
+          const summary = await deps.routePings(paths.dataDir, payload.countries, freeOnly, currentUsername, controller.signal, freeOnly === undefined);
           if (controller.signal.aborted) return staleResult();
           return { success: true, pings: summary?.pings ?? {}, unavailable: summary?.unavailable ?? [] };
         })();

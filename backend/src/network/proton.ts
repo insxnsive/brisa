@@ -707,6 +707,7 @@ export async function generateOptimalProtonConfig(
     username: string;
     countries?: string;
     freeOnly?: boolean;
+    allowFreeFallback?: boolean;
     autoPing?: boolean;
     speedTest?: boolean;
     signal?: AbortSignal;
@@ -746,6 +747,8 @@ export async function generateOptimalProtonConfig(
 
   if (options.freeOnly === true) {
     args.push('-free-only');
+  } else if (options.allowFreeFallback === true) {
+    args.push('-allow-free-fallback');
   }
 
   if (options.countries && options.countries.trim()) {
@@ -915,7 +918,7 @@ export interface RoutePingSummary {
  */
 export async function getRoutePings(
   installDir: string,
-  options: { username: string; countries: string[]; freeOnly: boolean; signal?: AbortSignal }
+  options: { username: string; countries: string[]; freeOnly?: boolean; allowFreeFallback?: boolean; signal?: AbortSignal }
 ): Promise<RoutePingSummary> {
   const countries = options.countries.filter(code => /^[A-Z]{2}$/.test(code));
   const summary: RoutePingSummary = { pings: {}, unavailable: [] };
@@ -934,6 +937,7 @@ export async function getRoutePings(
     '-countries', countries.join(','),
   ];
   if (options.freeOnly) args.push('-free-only');
+  else if (options.allowFreeFallback) args.push('-allow-free-fallback');
 
   let res;
   try { res = await runConfgen({ args, timeoutMs: 15000, signal: options.signal, exePath }); }

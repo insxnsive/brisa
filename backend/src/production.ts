@@ -140,8 +140,8 @@ export function createProductionBackend() {
     getPlan: getProtonPlan,
     login: loginProton,
     generate: generateOptimalProtonConfig,
-    routePings: (installDir: string, countries: string[], freeOnly: boolean, username: string, signal?: AbortSignal) =>
-      getRoutePings(installDir, { username, countries, freeOnly, signal }),
+    routePings: (installDir: string, countries: string[], freeOnly: boolean | undefined, username: string, signal?: AbortSignal, allowFreeFallback?: boolean) =>
+      getRoutePings(installDir, { username, countries, freeOnly, allowFreeFallback, signal }),
     validateConfig: validateWireGuardConfig,
     sanitizeConfig: sanitizeWireGuardConfig,
     helperAvailable: () => existingRegularFile(helperPath),

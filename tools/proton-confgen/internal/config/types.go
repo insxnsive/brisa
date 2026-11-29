@@ -19,6 +19,7 @@ type Config struct {
 	P2PServersOnly    bool
 	SecureCoreOnly    bool
 	FreeOnly          bool
+	AllowFreeFallback bool
 
 	// Output configuration
 	OutputFile       string
