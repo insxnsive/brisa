@@ -1,5 +1,17 @@
 # Changes
 
+## 1.0.4
+
+- A backend crash or a timed-out tunnel check no longer disables Home or traps Exit. Brisa asks once, says a tunnel may still be active, and keeps the update apply off.
+- Closing while an account operation is running waits for that cancel before the tunnel check. A declined close leaves the open page usable.
+- Restart as administrator keeps the window and mutex until an elevated child of the same account is ready. Entra ID accounts work, and a staged update offers Restart to Update instead.
+- Tray Connect brings Home forward when Discord is open, so the restart confirmation is visible instead of changing a hidden button.
+- A blank sign-in form and a rejected two-factor code keep their own inline guidance. A rejected verification address says so, and the verification and exit messages follow the selected language.
+- WireSock logs live outside the private data folder and are cleared after the child exits, so a crash no longer blocks the next startup.
+- An expired Proton session is cleared. A failed plan lookup keeps the last confirmed plan, falls back to Free per country, and reports country failures with their own code.
+- Discord auto-updates while connected keep the running status, and Disconnect reopens the updated client.
+- Tunnel stop, retry and rollback bypass the background inspection cooldown, so a single failed read no longer strands an active tunnel.
+
 ## 1.0.4-beta.1
 
 - Proton sign-in works again after Proton stopped accepting the older helper version (code 5003). The helper now sends the current Linux client identifier, and if Proton raises its minimum version again, Brisa says to update or import a .conf file without deleting your saved session.
