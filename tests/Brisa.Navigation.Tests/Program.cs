@@ -107,13 +107,14 @@ internal static class Program
 
             var crashed = new CrashDuringConnectBackend();
             var exitWarnings = new List<string>();
-            var crashedMain = new MainWindow(crashed, store, exitWarning: exitWarnings.Add);
+            var exitConfirms = new List<string>();
+            var crashedMain = new MainWindow(crashed, store, exitWarning: exitWarnings.Add, exitConfirm: m => { exitConfirms.Add(m); return false; });
             crashedMain.Show(); crashedMain.InitializeAsync().GetAwaiter().GetResult();
             Click((Button)crashedMain.FindName("PrimaryButton"));
             Pump(() => ((TextBlock)crashedMain.FindName("StatusText")).Text == "Couldn’t load status");
             Check(!((TextBlock)crashedMain.FindName("DetailText")).Text.Contains("You can exit"), "uncertain connection failure cannot promise a safe exit");
-            crashedMain.RequestExit(); Pump(() => exitWarnings.Count > 0 || app.Windows.Count == 0);
-            Check(exitWarnings.Count == 1 && app.Windows.Cast<Window>().Contains(crashedMain), "a failed Connect cannot erase possible tunnel ownership and silently exit");
+            crashedMain.RequestExit(); Pump(() => exitWarnings.Count > 0 || exitConfirms.Count > 0 || app.Windows.Count == 0);
+            Check(exitWarnings.Count == 0 && exitConfirms.Count == 1 && app.Windows.Cast<Window>().Contains(crashedMain), "a failed Connect cannot erase possible tunnel ownership and silently exit");
             crashed.Recovered = true;
             crashedMain.RequestExit(); Pump(() => app.Windows.Count == 0);
 
@@ -290,6 +291,7 @@ internal static class Program
             // Synthetic in-memory values only. No vault or saved account access.
             var password = (PasswordBox)account.FindName("PasswordInput"); password.Password = Guid.NewGuid().ToString("N");
             var code = (PasswordBox)account.FindName("TwoFactorInput"); code.Password = Guid.NewGuid().ToString("N");
+            ((TextBox)account.FindName("UsernameBox")).Text = "fixture-user";
             Click((Button)account.FindName("ActionButton")); Pump(() => pendingBackend.LoginStarted);
             Click((Button)pendingMain.FindName("BackButton")); Pump(() => pendingBackend.CancelStarted);
             Check(password.Password.Length == 0 && code.Password.Length == 0, "Back clears account secrets immediately");
@@ -315,7 +317,7 @@ internal static class Program
             var exiting = new MainWindow(exitBackend, store); exiting.Show(); exiting.InitializeAsync().GetAwaiter().GetResult();
             Click((Button)exiting.FindName("AccountButton"));
             var exitAccount = (UserControl)((ContentControl)exiting.FindName("PageHost")).Content;
-            Click((Button)exitAccount.FindName("ActionButton")); Pump(() => exitBackend.LoginStarted);
+            { var form = exitAccount; ((TextBox)form.FindName("UsernameBox")).Text = "fixture-user"; ((PasswordBox)form.FindName("PasswordInput")).Password = "fixture-pass"; } Click((Button)exitAccount.FindName("ActionButton")); Pump(() => exitBackend.LoginStarted);
             exiting.RequestExit(); Pump(() => exitBackend.CancelStarted);
             exitBackend.ReleaseCancel.TrySetResult(); Pump(() => app.Windows.Count == 0);
             Check(exitBackend.PeakCancellations == 1, "Exit joins account cancellation before the exit guard confirms cancellation");
@@ -327,7 +329,7 @@ internal static class Program
             var tray = new MainWindow(trayBackend, store, updates: trayUpdater); tray.Show(); tray.InitializeAsync().GetAwaiter().GetResult();
             Click((Button)tray.FindName("AccountButton"));
             var trayHost = (ContentControl)tray.FindName("PageHost");
-            Click((Button)((UserControl)trayHost.Content).FindName("ActionButton")); Pump(() => trayBackend.LoginStarted);
+            { var form = (UserControl)trayHost.Content; ((TextBox)form.FindName("UsernameBox")).Text = "fixture-user"; ((PasswordBox)form.FindName("PasswordInput")).Password = "fixture-pass"; } Click((Button)((UserControl)trayHost.Content).FindName("ActionButton")); Pump(() => trayBackend.LoginStarted);
             Click((Button)tray.FindName("BackButton")); Pump(() => trayBackend.CancelStarted);
             tray.Close();
             var waitedForPendingNavigation = tray.IsVisible;
