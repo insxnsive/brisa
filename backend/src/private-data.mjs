@@ -112,8 +112,29 @@ export function secureNewPrivateDirectorySync(target) {
   } catch { throw new Error(PRIVATE_ERROR); }
 }
 
-export function assertPrivateDataTreeSync(root) {
+// Verify one directory's owner, reparse state and explicit grants without walking
+// older children. The WireSock log root uses this on every start so a large log
+// history cannot turn a security check into an unbounded scan.
+export function assertPrivateDirectorySync(target) {
   if (process.platform !== 'win32') throw new Error('Brisa private data requires Windows NTFS ACLs.');
+  try {
+    const resolved = path.resolve(target);
+    const stat = fs.lstatSync(resolved);
+    if (stat.isSymbolicLink() || !stat.isDirectory()) throw new Error(PRIVATE_ERROR);
+    // Also reject junctions or symlinks in ancestors of the managed root.
+    let ancestor = resolved;
+    while (ancestor !== path.dirname(ancestor)) {
+      if (fs.lstatSync(ancestor).isSymbolicLink()) throw new Error(PRIVATE_ERROR);
+      ancestor = path.dirname(ancestor);
+    }
+    const parsed = readAclRecordsSync([resolved]);
+    if (!validateAclRecords(parsed.records, parsed.currentUserSid)) throw new Error(PRIVATE_ERROR);
+  } catch {
+    throw new Error(PRIVATE_ERROR);
+  }
+}
+
+export function assertPrivateDataTreeSync(root) {  if (process.platform !== 'win32') throw new Error('Brisa private data requires Windows NTFS ACLs.');
   try {
     const resolved = path.resolve(root);
     const paths = [];

@@ -95,6 +95,9 @@ export function createProductionBackend() {
     importedProfilePath: path.join(dataDir, "imported.conf"),
     generatedProfilePath: path.join(dataDir, "wireguard.conf"),
   };
+  // App-owned, outside native data: the elevated child keeps these handles open
+  // across restarts, so they cannot live in the mutable data store.
+  const logRoot = path.join(path.dirname(dataDir), "logs", "wiresock");
   const assertOwned = (target: string) => {
     const resolved = path.resolve(target);
     if (!within(dataDir, resolved)) throw new Error("Owned path escaped the native data directory.");
@@ -175,7 +178,7 @@ export function createProductionBackend() {
       // também precisam da linha de base, e aprender depois carimbaria bytes não validados.
       const onLease = (lease: WireSockCandidateLease) => { sessionLease = lease; };
       // Native start overlaps its proven settling interval with ownership confirmation.
-      await startNativeWireSock(configPath, raw, allowed, signal, { ...options, onEvent, onLease });
+      await startNativeWireSock(configPath, raw, allowed, signal, { ...options, logRoot, onEvent, onLease });
     },
     stop: async (configPath: string, options?: { signal?: AbortSignal; timeoutMs?: number; candidateLease?: WireSockCandidateLease | null }) => {
       const result = await stopOwnedWireSock(configPath, noLog, { ...options, candidateLease: options?.candidateLease ?? sessionLease });

@@ -1,11 +1,11 @@
-import { execFile, execFileSync } from "node:child_process";
+import { execFile } from "node:child_process";
 import fs from "node:fs";
-import os from "node:os";
 import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 
 import { elevatedPowerShellFileArgs } from "./network/wiresock-service.ts";
 import { quotePowerShell } from "./network/powershell.ts";
+import { assertPrivateDataTreeSync, assertPrivateDirectorySync, secureNewPrivateDirectorySync } from "./private-data.mjs";
 import { WireSockSetupError } from "./wiresock-setup.mjs";
 import { classifyStartResult, WireSockStartError } from "./wiresock-start-result.mjs";
 import { ensureWireSockCandidate, inspectWireSockAsync, learnCandidateLease, type WireSockCandidateLease } from "./network/vpn-windows.ts";
@@ -62,55 +62,54 @@ try {
 type ExecFailure = { exitCode?: number; timedOut?: boolean };
 
 const LOG_DIR_PREFIX = "brisa-wiresock-";
+const LOG_MARKER = ".brisa-wiresock-log";
 const LOG_RETENTION_MS = 24 * 60 * 60_000;
-
-function currentUserSid(): string {
-  const output = execFileSync("whoami.exe", ["/user", "/fo", "csv", "/nh"], {
-    encoding: "utf8",
-    windowsHide: true,
-    timeout: 5_000,
-    stdio: ["ignore", "pipe", "ignore"],
-  });
-  const match = output.match(/"(S-\d+(?:-\d+)+)"/);
-  if (!match) throw new Error("The current Windows user SID could not be read.");
-  return match[1];
-}
+const LOG_SWEEP_ENTRY_LIMIT = 4_096;
+const LOG_SWEEP_MATCH_LIMIT = 32;
 
 function cleanupStaleLogDirs(root: string): void {
   let entries;
   try { entries = fs.readdirSync(root, { withFileTypes: true }); }
   catch { return; }
   let inspected = 0;
+  let matched = 0;
   for (const entry of entries) {
-    if (++inspected > 256) break;
+    if (++inspected > LOG_SWEEP_ENTRY_LIMIT) break;
     if (!entry.isDirectory() || !entry.name.startsWith(LOG_DIR_PREFIX)) continue;
+    // Bound work on matching entries only. Unrelated entries never consume the
+    // budget, and the marker proves this directory was created by Brisa.
+    if (++matched > LOG_SWEEP_MATCH_LIMIT) break;
+    if (entry.name.includes("/") || entry.name.includes("\\")) continue;
     const dir = path.join(root, entry.name);
     try {
       const stat = fs.lstatSync(dir);
       if (stat.isSymbolicLink() || Date.now() - stat.mtimeMs < LOG_RETENTION_MS) continue;
+      const marker = path.join(dir, LOG_MARKER);
+      const markerStat = fs.lstatSync(marker);
+      if (markerStat.isSymbolicLink() || !markerStat.isFile()) continue;
       fs.rmSync(dir, { recursive: true, force: true });
     } catch {}
   }
 }
 
-function createPrivateLogDir(): string {
-  const root = os.tmpdir();
-  cleanupStaleLogDirs(root);
-  const dir = fs.mkdtempSync(path.join(root, LOG_DIR_PREFIX));
+function createPrivateLogDir(root: string): string {
+  if (typeof root !== "string" || !path.isAbsolute(root)) throw new Error("The WireSock log root is unavailable.");
+  const resolvedRoot = path.resolve(root);
+  fs.mkdirSync(resolvedRoot, { recursive: true });
+  // The first start applies the strict ACL. Later starts verify the root without
+  // walking old log children, then re-read the destination before elevated use.
+  try { assertPrivateDirectorySync(resolvedRoot); }
+  catch { secureNewPrivateDirectorySync(resolvedRoot); }
+  cleanupStaleLogDirs(resolvedRoot);
+  const dir = fs.mkdtempSync(path.join(resolvedRoot, LOG_DIR_PREFIX));
   try {
     fs.chmodSync(dir, 0o700);
-    const sid = currentUserSid();
-    // The elevated wrapper writes through these paths. Remove inherited grants and keep
-    // only this user, SYSTEM and Administrators before any file is created there.
-    execFileSync("icacls.exe", [
-      dir,
-      "/inheritance:r",
-      "/grant:r", `*${sid}:(OI)(CI)F`,
-      "/grant:r", "*S-1-5-18:(OI)(CI)F",
-      "/grant:r", "*S-1-5-32-544:(OI)(CI)F",
-    ], { windowsHide: true, timeout: 10_000, stdio: "ignore" });
-    const verified = fs.lstatSync(dir);
-    if (verified.isSymbolicLink() || !verified.isDirectory()) throw new Error("The WireSock log directory is not a regular directory.");
+    fs.writeFileSync(path.join(dir, LOG_MARKER), "brisa-wiresock-log\n", { encoding: "utf8", mode: 0o600, flag: "wx" });
+    // Remove inherited grants and keep only this user, SYSTEM and Administrators
+    // before the elevated wrapper can create stdout or stderr there.
+    secureNewPrivateDirectorySync(dir);
+    assertPrivateDirectorySync(resolvedRoot);
+    assertPrivateDataTreeSync(dir);
     return dir;
   } catch (error) {
     try { fs.rmSync(dir, { recursive: true, force: true }); } catch {}
@@ -134,7 +133,7 @@ function runPowerShell(args: string[]): Promise<void> {
   });
 }
 
-export async function startNativeWireSock(configPath: string, rawConfig: string, allowedAppPaths: string[], signal?: AbortSignal, options?: { onStage?: (stage: string) => void; onEvent?: (code: string, data?: Record<string, number | boolean>) => void; onLease?: (lease: WireSockCandidateLease) => void }) {
+export async function startNativeWireSock(configPath: string, rawConfig: string, allowedAppPaths: string[], signal?: AbortSignal, options?: { logRoot: string; onStage?: (stage: string) => void; onEvent?: (code: string, data?: Record<string, number | boolean>) => void; onLease?: (lease: WireSockCandidateLease) => void }) {
   if (process.platform !== "win32" || process.arch !== "x64") throw new Error("Windows x64 is required.");
   if (signal?.aborted) throw new Error("WireSock start was cancelled.");
   const validation = validateWireGuardConfig(rawConfig);
@@ -166,6 +165,15 @@ export async function startNativeWireSock(configPath: string, rawConfig: string,
   options?.onStage?.("starting-tunnel");
 
   const target = path.resolve(configPath);
+  if (typeof options?.logRoot !== "string" || !path.isAbsolute(options.logRoot))
+    throw new Error("The WireSock log root is unavailable.");
+  const logRoot = path.resolve(options.logRoot);
+  const nativeRoot = path.dirname(target);
+  const relativeLogRoot = path.relative(nativeRoot, logRoot);
+  // The running child holds redirected handles across restarts, so the logs stay
+  // outside native data. Refuse a caller that points the root back inside it.
+  if (relativeLogRoot === "" || (!relativeLogRoot.startsWith("..") && !path.isAbsolute(relativeLogRoot)))
+    throw new Error("The WireSock log root must stay outside native data.");
   const nonce = `${process.pid}.${Date.now()}`;
   const staging = `${target}.${nonce}.tmp`;
   const scriptPath = `${target}.${nonce}.ps1`;
@@ -173,7 +181,7 @@ export async function startNativeWireSock(configPath: string, rawConfig: string,
   const cancelPath = `${target}.${nonce}.cancel`;
   // The running child owns its redirected stdout/stderr handles for its whole lifetime.
   // Keep those logs outside native-data so a snapshot or restart can still migrate it.
-  const logDir = createPrivateLogDir();
+  const logDir = createPrivateLogDir(logRoot);
   const stdoutPath = path.join(logDir, "stdout.log");
   const stderrPath = path.join(logDir, "stderr.log");
   let cancellationMarked = false;
@@ -206,6 +214,9 @@ export async function startNativeWireSock(configPath: string, rawConfig: string,
     fs.rmSync(target, { force: true });
     fs.renameSync(staging, target);
     fs.writeFileSync(scriptPath, nativeDirectScript(candidate.executable, target, resultPath, cancelPath, stdoutPath, stderrPath), { encoding: "utf8", mode: 0o600, flag: "wx" });
+    // Re-read the destination immediately before the elevated wrapper inherits it.
+    assertPrivateDirectorySync(logRoot);
+    assertPrivateDataTreeSync(logDir);
     if (signal?.aborted) markCancelled();
     try { await runPowerShell(elevatedPowerShellFileArgs(scriptPath, resultPath)); }
     catch (failure) { execFailure = failure as ExecFailure; markCancelled(); }
