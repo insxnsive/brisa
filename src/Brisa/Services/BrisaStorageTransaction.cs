@@ -159,7 +159,7 @@ public static class BrisaStorageTransaction
         }
     }
 
-    public static string Run(string basePath, bool migrationAllowed, int failAfter, int failAfterDelete, bool allowConfig = true, string configSha256 = null) {
+    public static string Run(string basePath, bool migrationAllowed, int failAfter, int failAfterDelete, Func<bool> tunnelIdle = null, string configSha256 = null) {
         string baseDir = Path.GetFullPath(basePath);
         string dataDir = Path.Combine(baseDir, "native-data");
         var dirs = LockAncestors(baseDir);
@@ -175,13 +175,14 @@ public static class BrisaStorageTransaction
                 if (!present) continue;
                 var entry = new Entry { Name = name, SourcePath = source, DestinationPath = Path.Combine(dataDir, name) };
                 bool isConfig = name == "native-wiresock.conf";
-                if (isConfig && !allowConfig) throw new IOException("Legacy WireSock config requires an idle inspection.");
+                if (isConfig && tunnelIdle == null) throw new IOException("Legacy WireSock config requires an idle inspection.");
                 entry.Source = OpenFile(source, true);
                 CheckAcl(source, false, false);
+                entries.Add(entry);
                 if (isConfig && !String.IsNullOrEmpty(configSha256) &&
                     !String.Equals(Sha256(entry.Source), configSha256, StringComparison.OrdinalIgnoreCase))
                     throw new IOException("Legacy WireSock config changed after inspection.");
-                entries.Add(entry);
+                if (isConfig && !tunnelIdle()) throw new IOException("WireSock is active or could not be inspected.");
             }
             if (entries.Count != 0 && !migrationAllowed) throw new IOException("WireSock migration inspection is unavailable or stale.");
             if (!System.IO.Directory.Exists(dataDir) && !System.IO.File.Exists(dataDir))

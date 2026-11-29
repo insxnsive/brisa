@@ -14,7 +14,6 @@ import {
 } from "./network/proton.ts";
 import { findWindowsDiscordInstall } from "./network/windows-discord-install.ts";
 import {
-  inspectWireSock,
   inspectWireSockAsync,
   stopOwnedWireSock,
   type WireSockCandidateLease,
@@ -53,7 +52,6 @@ function dataBase(): string {
 
 function safeDataDir(base: string): string {
   return prepareNativeDataStoreSync(base, {
-    probeLegacyTunnel: (oldConfigPath: string) => inspectWireSock(oldConfigPath),
     storageRunner: request => createStorageExecutableRunner(packagedStorageExecutable())(request),
   });
 }

@@ -23,13 +23,13 @@ function withFakeRun(reply, run) {
   }
 }
 
-const request = { base: "C:\\fixture\\Brisa", allowConfig: false, configHash: null, failAfter: 4, failAfterDelete: 5 };
+const request = { base: "C:\\fixture\\Brisa", configHash: null, failAfter: 4, failAfterDelete: 5 };
 
 test("the packaged runner passes the scoped protocol and rejects a missing success token", () => {
   withFakeRun("", calls => {
     const runner = createStorageExecutableRunner(executable);
     assert.throws(() => runner(request), error => error.storageStatus === 1);
-    assert.deepEqual(calls[0].args, ["--storage-run", "C:\\fixture\\Brisa", "0", "-"]);
+    assert.deepEqual(calls[0].args, ["--storage-run", "C:\\fixture\\Brisa", "-"]);
     assert.equal(calls[0].options.timeout, 30_000);
     assert.equal(calls[0].options.stdio[0], "ignore");
   });
@@ -59,7 +59,7 @@ test("the packaged runner maps conflict, refusal, timeout and launch failures to
 test("a config request passes the inspected hash and never uses fixture counters", () => {
   withFakeRun("BRISA_STORAGE_OK\r\n", calls => {
     const runner = createStorageExecutableRunner(executable);
-    runner({ base: "C:\\fixture\\Brisa", allowConfig: true, configHash: "a".repeat(64), failAfter: 7, failAfterDelete: 8 });
-    assert.deepEqual(calls[0].args, ["--storage-run", "C:\\fixture\\Brisa", "1", "a".repeat(64)]);
+    runner({ base: "C:\\fixture\\Brisa", configHash: "a".repeat(64), failAfter: 7, failAfterDelete: 8 });
+    assert.deepEqual(calls[0].args, ["--storage-run", "C:\\fixture\\Brisa", "a".repeat(64)]);
   });
 });

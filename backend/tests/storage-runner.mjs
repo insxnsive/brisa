@@ -15,13 +15,14 @@ const script = `
 $ErrorActionPreference = 'Stop'
 $request = [Console]::In.ReadToEnd() | ConvertFrom-Json
 Add-Type -TypeDefinition ([string]$request.source) -ReferencedAssemblies @([object].Assembly.Location, [System.Collections.Generic.Stack[int]].Assembly.Location, [System.Security.Cryptography.SHA256].Assembly.Location)
-[BrisaStorageTransaction]::Run([string]$request.base, [bool]$request.allowed, [int]$request.failAfter, [int]$request.failAfterDelete, [bool]$request.allowConfig, [string]$request.configHash)
+$idle = if ($request.forceIdle -eq 'true') { [Func[bool]]{ $true } } elseif ($request.forceIdle -eq 'false') { [Func[bool]]{ $false } } elseif (-not [string]::IsNullOrEmpty($request.configHash)) { [Func[bool]]{ $true } } else { $null }
+[BrisaStorageTransaction]::Run([string]$request.base, [bool]$request.allowed, [int]$request.failAfter, [int]$request.failAfterDelete, $idle, [string]$request.configHash)
 `;
 
-export function runPowerShellStorage(request) {
+export function runPowerShellStorage(request, idle = undefined) {
   try {
     execFileSync('powershell.exe', powerShellCommandArgs(script), {
-      input: JSON.stringify({ ...request, source: helperSource }),
+      input: JSON.stringify({ ...request, source: helperSource, forceIdle: idle === undefined ? "" : idle ? "true" : "false" }),
       encoding: 'utf8',
       timeout: 30_000,
       windowsHide: true,
