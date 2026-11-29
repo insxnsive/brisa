@@ -328,6 +328,25 @@ test("a Squirrel Discord update is followed by snapshot and disconnect", async (
   assert.deepEqual(calls.filter(call => call[0] === "launch").at(-1)[1], [updated]);
 });
 
+test("a staged Discord update does not hide the old running client", async () => {
+  const old = String.raw`C:\Discord\app-1.0.9258\Discord.exe`;
+  const staged = String.raw`C:\Discord\app-1.0.9259\Discord.exe`;
+  let discovered = old;
+  const { backend, files, setInspection } = harness({
+    discoverDiscord: async () => [discovered],
+    start: async () => setInspection({ active: true, owned: true, reliable: true }),
+    discordRunning: async apps => apps.every(app => app === old),
+  });
+  files.set(String.raw`C:\native-data\wireguard.conf`, goodConfig);
+  assert.equal((await backend.execute("connect", {})).success, true);
+  assert.equal((await backend.execute("snapshot", {})).discordRunning, true);
+
+  discovered = staged;
+  const snapshot = await backend.execute("snapshot", {});
+  assert.equal(snapshot.discordRunning, true);
+  assert.equal(snapshot.connected, true);
+});
+
 test("rollback rediscovers Discord when startup throws without an active tunnel", async () => {
   const old = String.raw`C:\Discord\app-1.0.9258\Discord.exe`;
   const updated = String.raw`C:\Discord\app-1.0.9259\Discord.exe`;

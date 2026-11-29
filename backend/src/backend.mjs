@@ -615,12 +615,20 @@ export function createBackend(deps, paths) {
         let discordRunning = false;
         if (tunnelActive && sessionApps.length && !mutationBusy) {
           try {
-            let candidates = sessionApps;
-            try {
-              candidates = refreshApps(sessionApps, await discordApps());
-              sessionApps = candidates;
-            } catch {}
-            discordRunning = await deps.discordRunning(candidates);
+            // Status follows the client that was actually running. Discovery answers
+            // which executable a relaunch should use, and a staged Squirrel update
+            // must not hide the still-running older version.
+            discordRunning = await deps.discordRunning(sessionApps);
+            if (!discordRunning) {
+              let candidates = sessionApps;
+              try { candidates = refreshApps(sessionApps, await discordApps()); } catch {}
+              if (candidates.some((app, index) => app !== sessionApps[index])) {
+                if (await deps.discordRunning(candidates)) {
+                  sessionApps = candidates;
+                  discordRunning = true;
+                }
+              }
+            }
           } catch {}
           const age = lastRouteCheck ? now() - lastRouteCheck : Infinity;
           // Never block a snapshot (or ExitGuard) on the route probes; the verdict lands
