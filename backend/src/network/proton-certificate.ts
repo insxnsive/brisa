@@ -4,7 +4,24 @@ export type ProtonCertificateErrorCode =
   | "CAPTCHA_REQUIRED"
   | "CAPTCHA_INVALID"
   | "CAPTCHA_CANCELLED"
-  | "APP_VERSION_UNSUPPORTED";
+  | "APP_VERSION_UNSUPPORTED"
+  | "INVALID_SESSION"
+  | "SESSION_PERSISTENCE"
+  | "NETWORK_ERROR"
+  | "TIMEOUT";
+
+const SAFE_FAILURE_CODES = new Set<ProtonCertificateErrorCode>([
+  "CAPTCHA_REQUIRED",
+  "CAPTCHA_INVALID",
+  "APP_VERSION_UNSUPPORTED",
+  "INVALID_SESSION",
+  "SESSION_PERSISTENCE",
+  "NETWORK_ERROR",
+  "TIMEOUT",
+]);
+
+const SESSION_EXPIRED_RE =
+  /\b(?:sess(?:a|ã)o (?:proton )?(?:expirada|inv[aá]lida)|session (?:expired|invalid)|not signed in)\b/i;
 
 export const APP_VERSION_UNSUPPORTED_RE =
   /\b(?:authentication failed with code: 50(?:01|03|05)|proton no longer accepts this app version(?:\s*\(code 50(?:01|03|05)\))?)\b/i;
@@ -55,9 +72,26 @@ export function normalizeProtonCertificateFailure(
     };
   }
   if (typeof fields.code === "string" && fields.code.trim() !== "") {
+    const known = fields.code.trim() as ProtonCertificateErrorCode;
+    if (SAFE_FAILURE_CODES.has(known)) {
+      return {
+        success: false,
+        code: known,
+        error,
+        retryable: typeof fields.retryable === "boolean" ? fields.retryable : known === "NETWORK_ERROR" || known === "TIMEOUT" || known === "SESSION_PERSISTENCE",
+      };
+    }
     return { success: false, error };
   }
   const raw = `${typeof fields.error === "string" ? fields.error : ""} ${fallbackError}`;
+  if (SESSION_EXPIRED_RE.test(raw)) {
+    return {
+      success: false,
+      code: "INVALID_SESSION",
+      error: "The Proton session expired. Sign in again.",
+      retryable: false,
+    };
+  }
   if (APP_VERSION_UNSUPPORTED_RE.test(raw)) {
     return {
       success: false,

@@ -367,10 +367,11 @@ export async function getSavedSessionUsername(installDir: string): Promise<strin
   try {
     ensureInstallDir(installDir);
     const exePath = await ensureProtonConfgen(installDir);
+    const sessionFile = getProtonSessionFile(installDir);
     const res = await runConfgen({
       args: [
         '-session-file',
-        getProtonSessionFile(installDir),
+        sessionFile,
         '-session-username',
         '-json',
       ],
@@ -378,7 +379,24 @@ export async function getSavedSessionUsername(installDir: string): Promise<strin
       exePath,
     });
     if (res.code !== 0 || res.json?.success !== true || typeof res.json.username !== 'string') return '';
-    return res.json.username.trim();
+    const username = res.json.username.trim();
+    if (!username) return '';
+    // A saved username alone does not mean the session is still valid. Keep the value on
+    // transport or helper failures, but clear it when the helper explicitly reports expiry.
+    const check = await runConfgen({
+      args: [
+        '-username',
+        username,
+        '-session-file',
+        sessionFile,
+        '-check-session',
+        '-json',
+      ],
+      timeoutMs: 10_000,
+      exePath,
+    });
+    if (check.code === 0 && check.json && check.json.valid !== true && check.json.code === 'INVALID_SESSION' && check.json.retryable !== true) return '';
+    return username;
   } catch {
     return '';
   }

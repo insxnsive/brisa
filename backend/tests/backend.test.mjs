@@ -86,6 +86,27 @@ function harness(overrides = {}) {
   return { backend, calls, files, setInspection(value) { inspection = value; } };
 }
 
+test("an expired Proton session clears signedIn and keeps INVALID_SESSION", async () => {
+  let reads = 0;
+  let current = "own-user";
+  const { backend, files } = harness({
+    getSavedSessionUsername: async () => { reads++; return current; },
+    generate: async () => ({ success: false, code: "INVALID_SESSION" }),
+  });
+  files.set(String.raw`C:\native-data\wireguard.conf`, goodConfig);
+  assert.equal((await backend.execute("snapshot", {})).signedIn, true);
+
+  const result = await backend.execute("optimize", {});
+  assert.equal(result.success, false);
+  assert.equal(result.code, "INVALID_SESSION");
+
+  current = "";
+  const after = await backend.execute("snapshot", {});
+  assert.equal(after.signedIn, false);
+  assert.equal(after.username, "");
+  assert.equal(reads >= 2, true);
+});
+
 test("an empty username from a helper hiccup expires after fifteen seconds", async () => {
   let time = 100, reads = 0;
   const { backend } = harness({ now: () => time, getSavedSessionUsername: async () => ++reads === 1 ? "" : "recovered-user" });
@@ -2128,6 +2149,17 @@ test("normalizeProtonCertificateFailure and generateOptimalProtonConfig keep con
   assert.deepEqual(
     normalizeProtonCertificateFailure({ code: "CAPTCHA_REQUIRED", error: "Verify", captchaUrl: "https://verify.proton.me/?token=abc", retryable: true }, "fallback"),
     { success: false, code: "CAPTCHA_REQUIRED", error: "Verify", retryable: true, captchaUrl: "https://verify.proton.me/?token=abc" },
+  );
+});
+
+test("normalizeProtonCertificateFailure keeps the structured session-invalid code", () => {
+  assert.deepEqual(
+    normalizeProtonCertificateFailure({ success: false, code: "INVALID_SESSION", error: "expired" }, "fallback"),
+    { success: false, code: "INVALID_SESSION", error: "expired", retryable: false },
+  );
+  assert.equal(
+    normalizeProtonCertificateFailure({ success: false, error: "Sessão Proton expirada ou não encontrada." }, "fallback").code,
+    "INVALID_SESSION",
   );
 });
 

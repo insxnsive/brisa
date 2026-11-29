@@ -33,6 +33,7 @@ const FAILURE_MESSAGES = Object.freeze({
   SESSION_PERSISTENCE: "The Proton session could not be saved. Close other Brisa instances and try again.",
   CONFIGURATION_ERROR: "The WireGuard profile could not be generated. Try another route.",
   APP_VERSION_UNSUPPORTED: "Proton no longer accepts this version of Brisa. Update Brisa or import a WireGuard .conf file.",
+  INVALID_SESSION: "Your Proton session expired. Sign in again.",
   UNKNOWN: "The Proton operation failed. Try again.",
 });
 const safeFailure = code => FAILURE_MESSAGES[code] || "Operation failed. Try again.";
@@ -459,6 +460,7 @@ export function createBackend(deps, paths) {
     });
     if (!operation.isCurrent()) return cancelled();
     const normalized = actionResult(generated);
+    if (!normalized.success && normalized.code === "INVALID_SESSION") invalidateUsername();
     if (normalized.success) {
       const previousState = { mode: state.mode, route: state.route };
       const nextState = { mode: "proton", route: safeRoute(generated) };
