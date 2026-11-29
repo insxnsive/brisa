@@ -14,6 +14,7 @@ public partial class MainWindow
     private EventWaitHandle? _elevationAbort;
     private Process? _elevationChild;
     private bool _elevationInFlight;
+    private bool _elevationExitPending;
 
     /// <summary>Test seam: replaces the real relaunch so a test never shows a Windows administrator prompt.</summary>
     internal Func<Task>? RestartElevatedOverride { get; init; }
@@ -104,6 +105,7 @@ public partial class MainWindow
             }
             // OnExit owns the mutex from here; releasing it early is what let the over the
             // shoulder case end with no window at all.
+            _elevationExitPending = true;
             RequestExit();
         }
         finally
@@ -116,6 +118,7 @@ public partial class MainWindow
     /// <summary>The child is waiting and the old window stays open. Tell it to leave.</summary>
     private void AbortElevation()
     {
+        _elevationExitPending = false;
         try { _elevationAbort?.Set(); } catch (ObjectDisposedException) { }
         if (_elevationChild is { } child && !child.HasExited)
         {

@@ -1262,7 +1262,7 @@ public partial class MainWindow : Window
             await _backend.DisposeAsync();
             if (_updates is not null) await _updates.DisposeAsync();
             if (_notifications is not null) await _notifications.DisposeAsync();
-            if (safeToApplyUpdate && _updates?.HasPendingUpdate == true)
+            if (safeToApplyUpdate && _updates?.HasPendingUpdate == true && !_elevationExitPending)
             {
                 // The updater process is launched only after account work, tunnel
                 // ownership checks, and backend disposal have all completed.
