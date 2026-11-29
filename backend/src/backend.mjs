@@ -593,7 +593,14 @@ export function createBackend(deps, paths) {
         const currentUsername = await usernamePromise;
         let discordRunning = false;
         if (tunnelActive && sessionApps.length && !mutationBusy) {
-          try { discordRunning = await deps.discordRunning(sessionApps); } catch {}
+          try {
+            let candidates = sessionApps;
+            try {
+              candidates = refreshApps(sessionApps, await discordApps());
+              sessionApps = candidates;
+            } catch {}
+            discordRunning = await deps.discordRunning(candidates);
+          } catch {}
           const age = lastRouteCheck ? now() - lastRouteCheck : Infinity;
           // Never block a snapshot (or ExitGuard) on the route probes; the verdict lands
           // in a later snapshot once the re-check completes.
@@ -940,6 +947,11 @@ export function createBackend(deps, paths) {
         sessionApps = [];
         resetRoute();
         let discordClosed = false;
+        // Squirrel updates replace the versioned app directory while the tunnel stays up.
+        // Resolve the current executable before cleanup and again before relaunch.
+        if (apps.length) {
+          try { apps = refreshApps(apps, await discordApps()); } catch {}
+        }
         try {
           stage = "closing-discord";
           if (apps.length) {
@@ -959,7 +971,10 @@ export function createBackend(deps, paths) {
             ? { success: false, code: "STOP_NOT_CONFIRMED_DISCORD_CLOSED", message: APP_MESSAGES.STOP_NOT_CONFIRMED_DISCORD_CLOSED }
             : { success: false, code: "STOP_NOT_CONFIRMED", message: APP_MESSAGES.STOP_NOT_CONFIRMED };
           stage = "starting-discord";
-          if (apps.length) await deps.launchDiscord(apps);
+          if (apps.length) {
+            try { apps = refreshApps(apps, await discordApps()); } catch {}
+            await deps.launchDiscord(apps);
+          }
           return { success: true };
         } catch {
           if (stage === "starting-discord") return { success: false, message: APP_MESSAGES.DISCORD_REOPEN_FAILED, code: "DISCORD_REOPEN_FAILED" };

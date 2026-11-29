@@ -307,6 +307,27 @@ test("connect rediscovers Discord after start and retains that version for disco
   assert.deepEqual(calls.filter(c => c[0] === "close-discord").map(c => c[1]), [[old], [updated]]);
 });
 
+test("a Squirrel Discord update is followed by snapshot and disconnect", async () => {
+  const old = String.raw`C:\Discord\app-1.0.9258\Discord.exe`;
+  const updated = String.raw`C:\Discord\app-1.0.9259\Discord.exe`;
+  let current = old;
+  const { backend, calls, files, setInspection } = harness({
+    discoverDiscord: async () => [current],
+    start: async () => setInspection({ active: true, owned: true, reliable: true }),
+    discordRunning: async apps => apps.includes(current),
+  });
+  files.set(String.raw`C:\native-data\wireguard.conf`, goodConfig);
+  assert.equal((await backend.execute("connect", {})).success, true);
+  assert.equal((await backend.execute("snapshot", {})).discordRunning, true);
+
+  current = updated;
+  assert.equal((await backend.execute("snapshot", {})).discordRunning, true);
+
+  const result = await backend.execute("disconnect", {});
+  assert.equal(result.success, true);
+  assert.deepEqual(calls.filter(call => call[0] === "launch").at(-1)[1], [updated]);
+});
+
 test("rollback rediscovers Discord when startup throws without an active tunnel", async () => {
   const old = String.raw`C:\Discord\app-1.0.9258\Discord.exe`;
   const updated = String.raw`C:\Discord\app-1.0.9259\Discord.exe`;
