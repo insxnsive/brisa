@@ -240,13 +240,13 @@ class NotificationContracts(unittest.TestCase):
 
 
 class ElevationAndStartupContracts(unittest.TestCase):
-    def test_primary_click_restart_hook_is_one_line_right_after_the_startup_check(self):
+    def test_primary_click_restart_hook_stays_before_any_mutation(self):
         code = (ROOT / 'MainWindow.xaml.cs').read_text(encoding='utf-8')
         body = method_body(code, 'Primary_Click')
-        hook = 'if (_state.CanRestartElevated) { await (RestartElevatedOverride is not null ? RestartElevatedOverride() : RestartElevatedAsync()); return; }'
-        self.assertEqual(body.count(hook), 1)
-        self.assertLess(body.index('if (_state.StartupFailed)'), body.index(hook))
-        self.assertLess(body.index(hook), body.index('_operation.WaitAsync(0)'))
+        self.assertEqual(body.count('if (_state.CanRestartElevated)'), 1)
+        self.assertLess(body.index('if (_state.StartupFailed)'), body.index('if (_state.CanRestartElevated)'))
+        self.assertLess(body.index('if (_state.CanRestartElevated)'), body.index('_operation.WaitAsync(0)'))
+        self.assertIn('RequestUpdateRestart()', body)
         self.assertNotRegex(body, r'[Nn]otification')
         elevation = (ROOT / 'MainWindow.Elevation.cs').read_text(encoding='utf-8')
         self.assertIn('internal Func<Task>? RestartElevatedOverride { get; init; }', elevation)
@@ -254,7 +254,9 @@ class ElevationAndStartupContracts(unittest.TestCase):
         self.assertIn('"--expect-user-sid"', elevation)
         self.assertIn('"--wait-for-pid"', elevation)
         self.assertIn('Win32Exception', elevation)
-        self.assertLess(elevation.index('ReleaseSingleInstance()'), elevation.index('RequestExit()'))
+        self.assertNotIn('ReleaseSingleInstance()', elevation)
+        app = (ROOT / 'App.xaml.cs').read_text(encoding='utf-8')
+        self.assertIn('ReleaseSingleInstance();', method_body(app, 'OnExit'))
 
     def test_main_runs_the_helper_before_velopack_and_keeps_the_updater_rules(self):
         app = (ROOT / 'App.xaml.cs').read_text(encoding='utf-8')
@@ -392,7 +394,9 @@ class TrayAndRouteContracts(unittest.TestCase):
         tray = (ROOT / 'MainWindow.Tray.cs').read_text(encoding='utf-8')
         self.assertIn('_currentPage is null && !_navigationBusy && !_closing && !UiMutationBusy', tray)
         self.assertIn('!_state.RequiresSignIn && !_state.StartupFailed && (_state.PrimaryEnabled || _state.CanRestartElevated)', tray)
-        self.assertIn('if (CanRunPrimaryFromTray) Primary_Click(this, new RoutedEventArgs());', tray)
+        self.assertIn('if (!CanRunPrimaryFromTray) return;', tray)
+        self.assertIn('if (_state.Snapshot?.HasOwnedTunnel != true && CheckDiscordOpen()) ShowFromActivation();', tray)
+        self.assertLess(tray.index('ShowFromActivation();'), tray.index('Primary_Click(this, new RoutedEventArgs());'))
         for step in ('if (!IsVisible) Show();', 'WindowState = WindowState.Normal;', 'Activate();', 'Topmost = true;', 'Topmost = false;', 'Focus();'):
             self.assertIn(step, tray)
         app = (ROOT / 'App.xaml.cs').read_text(encoding='utf-8')
