@@ -362,9 +362,9 @@ export function createBackend(deps, paths) {
     await deps.files.writeOwned(paths.statePath, JSON.stringify({ version: 1, mode: value.mode, route: value.route }));
   };
 
-  const inspect = () => deps.inspect(paths.ownedConfigPath);
+  const inspect = options => deps.inspect(paths.ownedConfigPath, options);
   const mutationGuard = async () => {
-    const status = await inspect();
+    const status = await inspect({ force: true });
     if (!status?.reliable) {
       note("guard", "GUARD_UNRELIABLE", { ownPresent: hasOwned(status) });
       return { status, failure: { success: false, message: APP_MESSAGES.WIRESOCK_STATE_UNRELIABLE, code: "WIRESOCK_STATE_UNRELIABLE" } };
@@ -382,7 +382,7 @@ export function createBackend(deps, paths) {
   // Profile-only operations (logout, optimize) never touch the live native profile, so they
   // only need proof that no native tunnel of ours is running, not a readable WireSock state.
   const profileMutationGuard = async (message) => {
-    const status = await inspect();
+    const status = await inspect({ force: true });
     if (hasOwned(status)) {
       note("guard", "GUARD_OWNED_TUNNEL", { ownPresent: true });
       return { status, failure: { success: false, message } };
@@ -484,7 +484,7 @@ export function createBackend(deps, paths) {
     sessionApps = [];
     resetRoute();
     try {
-      const status = await inspect();
+      const status = await inspect({ force: true });
       if (!status?.reliable || (status.active && !status.owned)) {
         note("stop", "ROLLBACK_BLOCKED");
         return false;
@@ -503,7 +503,7 @@ export function createBackend(deps, paths) {
         });
         if (stopped?.stopped !== true) return false;
       }
-      const restored = await inspect();
+      const restored = await inspect({ force: true });
       if (!restored.reliable || restored.active) return false;
       // Rollback must restore the application as well as its normal route.
       try { apps = refreshApps(apps, await discordApps()); } catch {}

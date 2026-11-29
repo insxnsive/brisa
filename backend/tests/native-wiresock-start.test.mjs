@@ -15,7 +15,7 @@ test("production blocks mutations when the current Windows token is not elevated
   // Elevation now uses the locale-independent integrity SID, avoiding PowerShell startup.
   assert.ok(production.includes('execFileSync("whoami.exe", ["/groups", "/fo", "csv", "/nh"]'));
   assert.doesNotMatch(production, /WindowsBuiltInRole/);
-  assert.ok(production.includes("elevated ? inspectWireSockAsync(configPath)"));
+  assert.ok(production.includes("elevated ? inspectWireSockAsync(configPath, undefined, options)"));
   assert.ok(production.includes('reason: "Run Brisa as administrator'));
   assert.ok(production.includes("active: false, owned: false, reliable: false"));
 });

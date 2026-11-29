@@ -302,6 +302,26 @@ test("rollback rediscovers Discord when startup throws without an active tunnel"
   assert.equal(calls.some(c => c[0] === "stop"), false);
 });
 
+test("rollback forces a fresh inspection instead of reusing a cooling-down read", async () => {
+  let phase = "guard";
+  let forced = 0;
+  const { backend, calls, files } = harness({
+    inspect: async (_path, options) => {
+      if (!options?.force) return { active: false, owned: false, reliable: false };
+      forced += 1;
+      if (phase === "guard") return { active: false, owned: false, reliable: true };
+      return forced === 2
+        ? { active: true, owned: true, reliable: true }
+        : { active: false, owned: false, reliable: true };
+    },
+    start: async () => { phase = "rollback"; throw new Error("synthetic startup failure"); },
+  });
+  files.set(String.raw`C:\native-data\wireguard.conf`, goodConfig);
+  assert.equal((await backend.execute("connect", {})).success, false);
+  assert.equal(forced >= 2, true);
+  assert.equal(calls.filter(call => call[0] === "stop").length, 1);
+});
+
 for (const rollback of [false, true]) {
   for (const hasUpdatedPtb of [false, true]) {
     test(`rediscovery retains the selected Discord flavour (rollback: ${rollback}, updated PTB: ${hasUpdatedPtb})`, async () => {
