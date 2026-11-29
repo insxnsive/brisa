@@ -35,6 +35,10 @@ public static class ExitGuard
         {
             return new ExitDecision(false);
         }
+        catch (BackendUnavailableException) when (nativeOperationMayBeActive)
+        {
+            return new ExitDecision(false, Brisa.Localization.LocalizationManager.Current["ServiceStoppedUnsafe"]);
+        }
         // Supervision of the vendor installer was lost, which forces every snapshot to be
         // unreliable. That must not become a one-way door: the raw inspection is still valid,
         // so an app with no owned tunnel may leave, without authorizing an update.

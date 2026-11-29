@@ -330,10 +330,9 @@ public partial class MainWindow : Window
 
     private void SetError(Exception error, NativeSnapshot? snapshot)
     {
-        if (error is BackendUnavailableException) { _terminalBackendFailure = true; _statusTimer.Stop(); }
-        // Uma chave: HomeState resolve o texto na pintura, entÃ£o o erro tambÃ©m acompanha
-        // uma troca de idioma. A frase pronta continua existindo para quem chama MessageBox.
-        SetState(new(ConnectionPhase.Error, snapshot, SafeMessageKey(error)));
+        var terminal = error is BackendUnavailableException;
+        if (terminal) { _terminalBackendFailure = true; _statusTimer.Stop(); }
+        SetState(new(ConnectionPhase.Error, terminal ? null : snapshot, SafeMessageKey(error)));
     }
 
     private void SetState(HomeState state)
@@ -1224,8 +1223,7 @@ public partial class MainWindow : Window
         PageTransition.Stop(PageHost);
         PageTransition.Stop(HomeContent);
         e.Cancel = true;
-        if (!_explicitExit && _smokeOutput is null &&
-            !(_state.StartupFailed && _terminalBackendFailure && !_nativeOperationMayBeActive))
+        if (!_explicitExit && _smokeOutput is null && !_terminalBackendFailure)
         {
             if (_currentPage is AccountView || _returnHomeTask is { IsCompleted: false }) await ReturnHomeAsync();
             if (!_closing && !_canClose) Hide();
