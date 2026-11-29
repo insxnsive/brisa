@@ -22,6 +22,23 @@ export function validateTrustedRecords(records, currentUserSid) {
       record.reparse === false && record.daclPresent === true);
 }
 
+// The app data base may carry inherited grants from the user profile or an
+// installer. Read, execute, modify and plain delete are already present on
+// supported defaults; child deletion and ACL/ownership changes are not. Those
+// three rights would let an unrelated principal remove or take over the log
+// chain, so the base keeps them out while descendants stay strict.
+const UNSAFE_BASE_RIGHTS = 0x40 | 0x40000 | 0x80000 | 0x10000000;
+
+export function validatePrivateBaseRecords(records, currentUserSid) {
+  if (!Array.isArray(records) || records.length === 0 || typeof currentUserSid !== 'string' || !currentUserSid) return false;
+  return records.every(record => record &&
+    (record.owner === currentUserSid || allowedSystemSids.has(record.owner)) &&
+    record.reparse === false && record.daclPresent === true && Array.isArray(record.grants) &&
+    record.grants.every(grant => grant && typeof grant.sid === 'string' &&
+      (grant.type !== 'Allow' || grant.sid === currentUserSid || allowedSystemSids.has(grant.sid) ||
+        (Number.isInteger(grant.rights) && ((grant.rights >>> 0) & UNSAFE_BASE_RIGHTS) === 0))));
+}
+
 const readAclScript = `
 $ErrorActionPreference = 'Stop'
 $paths = [Console]::In.ReadToEnd() | ConvertFrom-Json
@@ -31,7 +48,7 @@ $result = foreach ($entry in $paths) {
   $acl = Get-Acl -LiteralPath $entry -ErrorAction Stop
   $raw = [Security.AccessControl.RawSecurityDescriptor]::new($acl.GetSecurityDescriptorBinaryForm(), 0)
   $grants = @($acl.GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier]) | ForEach-Object {
-    @{ sid = $_.IdentityReference.Value; type = $_.AccessControlType.ToString(); inherited = $_.IsInherited }
+    @{ sid = $_.IdentityReference.Value; type = $_.AccessControlType.ToString(); inherited = $_.IsInherited; rights = [uint32]$_.FileSystemRights.value__ }
   })
   @{ path = $entry; owner = $acl.GetOwner([Security.Principal.SecurityIdentifier]).Value; reparse = [bool]($item.Attributes -band [IO.FileAttributes]::ReparsePoint); daclPresent = ($null -ne $raw.DiscretionaryAcl); grants = $grants }
 }
@@ -153,7 +170,7 @@ export function assertPrivateDirectoryChainSync(base, target) {
       ancestor = path.dirname(ancestor);
     }
     const baseRecord = readAclRecordsSync([resolvedBase]);
-    if (!validateTrustedRecords(baseRecord.records, baseRecord.currentUserSid)) throw new Error(PRIVATE_ERROR);
+    if (!validatePrivateBaseRecords(baseRecord.records, baseRecord.currentUserSid)) throw new Error(PRIVATE_ERROR);
     if (!relative) return;
     const components = [];
     let current = resolvedTarget;

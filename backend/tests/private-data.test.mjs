@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import test from 'node:test';
-import { assertPrivateDataTreeSync, assertPrivateDirectoryChainSync, secureNewPrivateDirectorySync, securePrivateFileSync, validateAclRecords, validateTrustedRecords } from '../src/private-data.mjs';
+import { assertPrivateDataTreeSync, assertPrivateDirectoryChainSync, secureNewPrivateDirectorySync, securePrivateFileSync, validateAclRecords, validatePrivateBaseRecords, validateTrustedRecords } from '../src/private-data.mjs';
 
 const scratch = process.env.TMPDIR || os.tmpdir();
 const safeError = /Brisa data directory is not private\./;
@@ -71,6 +71,22 @@ test('new private directory accepts an Administrators owner when running elevate
   } finally { fs.rmSync(root, { recursive: true, force: true }); }
 });
 
+test('base decision keeps supported inherited grants and rejects child deletion or ACL takeover', () => {
+  const user = 'S-1-5-21-1';
+  const record = rights => ({
+    path: 'fixture', owner: user, reparse: false, daclPresent: true,
+    grants: [{ sid: 'S-1-5-21-2', type: 'Allow', rights }],
+  });
+  assert.equal(validatePrivateBaseRecords([record(131241)], user), true, 'ReadAndExecute inherited grant');
+  assert.equal(validatePrivateBaseRecords([record(197055)], user), true, 'Modify inherited grant on supported defaults');
+  assert.equal(validatePrivateBaseRecords([record(0x40)], user), false, 'child deletion');
+  assert.equal(validatePrivateBaseRecords([record(0x40000)], user), false, 'change permissions');
+  assert.equal(validatePrivateBaseRecords([record(0x80000)], user), false, 'take ownership');
+  assert.equal(validatePrivateBaseRecords([record(0x10000000)], user), false, 'generic all');
+  assert.equal(validatePrivateBaseRecords([{ ...record(197055), owner: 'S-1-5-21-9' }], user), false, 'foreign owner');
+  assert.equal(validatePrivateBaseRecords([{ ...record(197055), reparse: true }], user), false, 'reparse point');
+});
+
 test('managed chain accepts a trusted base and safe components, rejects a broad intermediate parent', { skip: process.platform !== 'win32' }, () => {
   fs.mkdirSync(scratch, { recursive: true });
   const root = fs.mkdtempSync(path.join(scratch, 'brisa-chain-'));
@@ -87,6 +103,13 @@ test('managed chain accepts a trusted base and safe components, rejects a broad 
 
     // The base may inherit installer grants; only the components below it are strict.
     assert.doesNotThrow(() => assertPrivateDirectoryChainSync(base, leaf));
+
+    icacls(base, '/grant', '*S-1-5-32-545:(OI)(CI)R');
+    assert.doesNotThrow(() => assertPrivateDirectoryChainSync(base, leaf), 'benign read grant on the base');
+
+    icacls(base, '/grant', '*S-1-5-32-545:(DC)');
+    assert.throws(() => assertPrivateDirectoryChainSync(base, leaf), safeError, 'child deletion on the base');
+    icacls(base, '/remove:g', '*S-1-5-32-545');
 
     icacls(logs, '/grant', '*S-1-5-32-545:(DC)');
     assert.throws(() => assertPrivateDirectoryChainSync(base, leaf), safeError);
