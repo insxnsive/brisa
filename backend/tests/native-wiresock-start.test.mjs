@@ -28,10 +28,9 @@ test("production wires scoped Discord restart, route proof and post-start settli
   assert.match(production, /discordRunning:/);
   assert.match(production, /verifyRoute:/);
   assert.match(production, /discordAllowedApps\(apps\)/);
-  // The elevated child writes through an app-owned root outside native data.
-  assert.match(production, /const logBase = path\.dirname\(dataDir\)/);
-  assert.match(production, /const logRoot = path\.join\(logBase, "logs", "wiresock"\)/);
-  assert.match(production, /\{ \.\.\.options, logBase, logRoot, onEvent, onLease \}/);
+  // The elevated child writes no files through the wrapper; no log path is handed over.
+  assert.doesNotMatch(production, /logBase|logRoot|RedirectStandard/);
+  assert.doesNotMatch(source, /RedirectStandard|stdout\.log|stderr\.log/);
   // Settling moved into native start so the timer overlaps ownership inspection.
   assert.doesNotMatch(production, /await delay\(2_000/);
   assert.match(source, /settled = delay\(2_000/);
@@ -131,7 +130,6 @@ function nativeHarness({ after = deferred(), beforeActive = false, verdictOk = t
   let timerSignal, inspections = 0, completed = false, discoveries = 0;
   const candidate = { executable: "sdk.exe", booster: "booster.dll", executableVersion: "1", boosterVersion: "1" };
   const fakeFs = {
-    existsSync: () => false,
     mkdirSync() {}, readdirSync() { return []; }, writeFileSync() {}, rmSync() {}, renameSync() {},
     mkdtempSync: value => String(value) + "fixture", chmodSync() {}, rmdirSync() {},
     lstatSync() { return { isSymbolicLink: () => false, isDirectory: () => true, mtimeMs: 0 }; },
@@ -158,9 +156,6 @@ function nativeHarness({ after = deferred(), beforeActive = false, verdictOk = t
     },
     formatAllowedApps: () => "Discord.exe", sanitizeWireGuardConfig: raw => raw,
     validateWireGuardConfig: () => ({ valid: true }),
-    secureNewPrivateDirectorySync: () => {},
-    assertPrivateDirectoryChainSync: () => {},
-    assertPrivateDataTreeSync: () => {},
     delay: (ms, value, { signal } = {}) => {
       events.push(["settle", ms]); timerSignal = signal;
       const reject = () => timer.reject(new Error("synthetic aborted timer"));
@@ -171,172 +166,21 @@ function nativeHarness({ after = deferred(), beforeActive = false, verdictOk = t
   const runnable = transformSync(source.replace(/^import .*;\r?$/gm, "").replace(/^export /gm, ""), { loader: "ts", format: "esm" }).code;
   const start = new Function(...Object.keys(deps), `${runnable}\nreturn startNativeWireSock;`)(...Object.values(deps));
   const controller = new AbortController();
-  const pending = start(String.raw`C:\fixture\owned.conf`, "fixture", [String.raw`C:\Discord\Discord.exe`], controller.signal, { logBase: String.raw`C:\app`, logRoot: String.raw`C:\app\logs\wiresock` });
+  const pending = start(String.raw`C:\fixture\owned.conf`, "fixture", [String.raw`C:\Discord\Discord.exe`], controller.signal);
   pending.then(() => { completed = true; }, () => { completed = true; });
   return { events, timer, wrapper, after, pending, controller, get discoveries() { return discoveries; }, get timerSignal() { return timerSignal; }, get completed() { return completed; }, get inspectionForces() { return inspectionForces; } };
 }
 const turn = () => new Promise(resolve => setImmediate(resolve));
 const confirmed = { reliable: true, active: true, owned: true };
 
-test("native WireSock child logs stay outside the private data directory", () => {
-  assert.match(source, /options\?\.logBase/);
-  assert.match(source, /options\?\.logRoot/);
-  assert.match(source, /assertPrivateDirectoryChainSync\(logBase, logDir\)/);
-  assert.match(source, /assertPrivateDataTreeSync\(logDir\)/);
-  assert.match(source, /secureNewPrivateDirectorySync/);
-  assert.match(source, /LOG_MARKER/);
-  assert.match(source, /LOG_SWEEP_MATCH_LIMIT/);
-  assert.match(source, /mkdtempSync\(path\.join\(resolvedRoot, LOG_DIR_PREFIX\)\)/);
-  assert.doesNotMatch(source, /os\.tmpdir\(\)/);
-  assert.doesNotMatch(source, /icacls\.exe/);
-  assert.match(source, /LOG_RETENTION_MS/);
-  assert.match(source, /cleanupStaleLogDirs/);
-  assert.match(source, /cleanupLogDir\(logDir, stdoutPath, stderrPath\)/);
-  assert.match(source, /if \(!childRunning\) cleanupLogDir/);
-  assert.match(source, /childRunning = true/);
-  assert.match(source, /nativeDirectScript\(candidate\.executable, target, resultPath, cancelPath, stdoutPath, stderrPath\)/);
-  assert.match(source, /rmdirSync\(logDir\)/);
-
-  const dedicated = directScriptFactory(
-    "fixture.exe",
-    String.raw`C:\native-data\owned.conf`,
-    String.raw`C:\native-data\fixture.result`,
-    String.raw`C:\native-data\fixture.cancel`,
-    String.raw`C:\temp\brisa-wiresock-fixture\stdout.log`,
-    String.raw`C:\temp\brisa-wiresock-fixture\stderr.log`,
-  );
-  assert.match(dedicated, /C:\\temp\\brisa-wiresock-fixture\\stdout\.log/);
-  assert.match(dedicated, /C:\\temp\\brisa-wiresock-fixture\\stderr\.log/);
-  assert.doesNotMatch(dedicated, /native-data[^\n]*\.stdout/);
-});
-
-test("stale WireSock log directories are swept and new ones get a private ACL", () => {
-  const helperText = source.slice(source.indexOf("const LOG_DIR_PREFIX"), source.indexOf("function runPowerShell"));
-  const helperFactory = new Function("fs", "path", "secureNewPrivateDirectorySync", "assertPrivateDirectoryChainSync", "assertPrivateDataTreeSync",
-    `${transformSync(helperText, { loader: "ts", format: "esm" }).code}\nreturn { cleanupStaleLogDirs, cleanupLogDir, createPrivateLogDir, LOG_MARKER };`);
-  const removed = [];
-  const secured = [];
-  const verified = [];
-  const written = [];
-  const fsFake = {
-    existsSync: () => false,
-    mkdirSync() {},
-    readdirSync: () => [
-      { name: "brisa-wiresock-old", isDirectory: () => true },
-      { name: "unrelated", isDirectory: () => true },
-    ],
-    lstatSync: () => ({ isSymbolicLink: () => false, isDirectory: () => true, isFile: () => true, mtimeMs: 0 }),
-    rmSync: target => removed.push(target),
-    mkdtempSync: prefix => `${prefix}new`,
-    writeFileSync: (target, value) => written.push([target, value]),
-    chmodSync() {},
-    rmdirSync: target => removed.push(target),
-  };
-  const helper = helperFactory(
-    fsFake,
-    path.win32,
-    target => secured.push(target),
-    (_base, target) => verified.push(target),
-    target => verified.push(target),
-  );
-
-  helper.cleanupStaleLogDirs(String.raw`C:\app\logs\wiresock`);
-  assert.equal(removed.includes(String.raw`C:\app\logs\wiresock\brisa-wiresock-old`), true);
-  removed.length = 0;
-
-  const dir = helper.createPrivateLogDir(String.raw`C:\app`, String.raw`C:\app\logs\wiresock`);
-  assert.equal(dir, String.raw`C:\app\logs\wiresock\brisa-wiresock-new`);
-  assert.deepEqual(secured, [
-    String.raw`C:\app\logs`,
-    String.raw`C:\app\logs\wiresock`,
-    String.raw`C:\app\logs\wiresock\brisa-wiresock-new`,
-  ]);
-  assert.equal(written.some(([target]) => target.endsWith(".brisa-wiresock-log")), true);
-  assert.equal(verified.includes(String.raw`C:\app\logs\wiresock`), true);
-  assert.equal(verified.includes(String.raw`C:\app\logs\wiresock\brisa-wiresock-new`), true);
-});
-
-test("unmarked matching names do not consume the stale cleanup budget", () => {
-  const helperText = source.slice(source.indexOf("const LOG_DIR_PREFIX"), source.indexOf("function runPowerShell"));
-  const helperFactory = new Function("fs", "path", "secureNewPrivateDirectorySync", "assertPrivateDirectoryChainSync", "assertPrivateDataTreeSync",
-    `${transformSync(helperText, { loader: "ts", format: "esm" }).code}\nreturn { cleanupStaleLogDirs, LOG_MARKER };`);
-  const unmarked = Array.from({ length: 32 }, (_, index) => ({
-    name: `brisa-wiresock-unmarked-${index}`,
-    isDirectory: () => true,
-  }));
-  const marked = { name: "brisa-wiresock-stale", isDirectory: () => true };
-  const removed = [];
-  const fsFake = {
-    readdirSync: () => [...unmarked, marked],
-    lstatSync: target => {
-      if (target.endsWith(".brisa-wiresock-log") && target.includes("unmarked")) throw new Error("missing");
-      return { isSymbolicLink: () => false, isDirectory: () => true, isFile: () => true, mtimeMs: 0 };
-    },
-    rmSync: target => removed.push(target),
-    rmdirSync: target => removed.push(target),
-  };
-  const helper = helperFactory(fsFake, path.win32, () => {}, () => {}, () => {});
-  helper.cleanupStaleLogDirs(String.raw`C:\app\logs\wiresock`);
-  assert.equal(removed.includes(String.raw`C:\app\logs\wiresock\brisa-wiresock-stale`), true);
-});
-
-test("the age-based sweep keeps the marker while a log is held and removes it after release", () => {
-  const helperText = source.slice(source.indexOf("const LOG_DIR_PREFIX"), source.indexOf("function runPowerShell"));
-  const helperFactory = new Function("fs", "path", "secureNewPrivateDirectorySync", "assertPrivateDirectoryChainSync", "assertPrivateDataTreeSync",
-    `${transformSync(helperText, { loader: "ts", format: "esm" }).code}\nreturn { cleanupStaleLogDirs, LOG_MARKER };`);
-  const dir = String.raw`C:\app\logs\wiresock\brisa-wiresock-held`;
-  const state = { held: true, marker: true, dir: true };
-  const fsFake = {
-    readdirSync: () => state.dir ? [{ name: "brisa-wiresock-held", isDirectory: () => true }] : [],
-    lstatSync: target => {
-      if (target.endsWith(".brisa-wiresock-log")) {
-        if (!state.marker) throw new Error("missing marker");
-        return { isSymbolicLink: () => false, isFile: () => true, isDirectory: () => false, mtimeMs: 0 };
-      }
-      return { isSymbolicLink: () => false, isFile: () => false, isDirectory: () => true, mtimeMs: 0 };
-    },
-    rmSync: target => {
-      if (target.endsWith("stdout.log") && state.held) throw new Error("held with delete sharing disabled");
-      if (target.endsWith(".brisa-wiresock-log")) state.marker = false;
-    },
-    rmdirSync: () => { state.dir = false; },
-    writeFileSync: () => { state.marker = true; },
-  };
-  const helper = helperFactory(fsFake, path.win32, () => {}, () => {}, () => {});
-
-  helper.cleanupStaleLogDirs(String.raw`C:\app\logs\wiresock`);
-  assert.deepEqual({ marker: state.marker, dir: state.dir }, { marker: true, dir: true }, "held log keeps the marker and directory");
-
-  state.held = false;
-  helper.cleanupStaleLogDirs(String.raw`C:\app\logs\wiresock`);
-  assert.deepEqual({ marker: state.marker, dir: state.dir }, { marker: false, dir: false }, "next sweep after release removes the directory");
-});
-
-test("cleanup removes a marker-only directory but keeps the marker while a log is held", () => {
-  const helperText = source.slice(source.indexOf("const LOG_DIR_PREFIX"), source.indexOf("function runPowerShell"));
-  const helperFactory = new Function("fs", "path", "secureNewPrivateDirectorySync", "assertPrivateDirectoryChainSync", "assertPrivateDataTreeSync",
-    `${transformSync(helperText, { loader: "ts", format: "esm" }).code}\nreturn { cleanupLogDir, LOG_MARKER };`);
-  const calls = [];
-  const make = held => {
-    const fsFake = {
-      rmSync: target => {
-        calls.push(["rm", target]);
-        if (held && target.endsWith("stdout.log")) throw new Error("held");
-      },
-      rmdirSync: target => calls.push(["rmdir", target]),
-      writeFileSync: (target, value) => calls.push(["write", target, value]),
-    };
-    return helperFactory(fsFake, path.win32, () => {}, () => {}, () => {});
-  };
-  const dir = String.raw`C:\app\logs\wiresock\brisa-wiresock-new`;
-  make(true).cleanupLogDir(dir, `${dir}\\stdout.log`, `${dir}\\stderr.log`);
-  assert.equal(calls.some(([kind, target]) => kind === "rm" && target.endsWith(".brisa-wiresock-log")), false, "held logs keep the marker");
-  assert.equal(calls.some(([kind]) => kind === "rmdir"), false, "held logs keep the directory");
-
-  calls.length = 0;
-  make(false).cleanupLogDir(dir, `${dir}\\stdout.log`, `${dir}\\stderr.log`);
-  assert.equal(calls.some(([kind, target]) => kind === "rm" && target.endsWith(".brisa-wiresock-log")), true, "closed logs remove the marker");
-  assert.equal(calls.some(([kind, target]) => kind === "rmdir" && target === dir), true, "closed logs remove the directory");
+test("native WireSock start does not redirect elevated output to file paths", () => {
+  const script = directScriptFactory("fixture.exe", "fixture.conf", "fixture.result", "fixture.cancel");
+  assert.doesNotMatch(script, /RedirectStandard(?:Output|Error)/);
+  assert.doesNotMatch(script, /\$stdoutPath|\$stderrPath/);
+  assert.doesNotMatch(source, /stdout\.log|stderr\.log|createPrivateLogDir|cleanupStaleLogDirs|logRoot|logBase/);
+  assert.match(source, /Start-Process -FilePath \$\{literal\(executable\)\} -ArgumentList \$arguments -WindowStyle Hidden -PassThru/);
+  // The wrapper's own handles are discarded, so an inherited child handle cannot fill a pipe.
+  assert.match(source, /stdio: \["ignore", "ignore", "ignore"\]/);
 });
 
 test("native start forces authoritative inspection before and after launch", async () => {

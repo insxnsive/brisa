@@ -22,23 +22,6 @@ export function validateTrustedRecords(records, currentUserSid) {
       record.reparse === false && record.daclPresent === true);
 }
 
-// The app data base may carry inherited grants from the user profile or an
-// installer. Read, execute, modify and plain delete are already present on
-// supported defaults; child deletion and ACL/ownership changes are not. Those
-// three rights would let an unrelated principal remove or take over the log
-// chain, so the base keeps them out while descendants stay strict.
-const UNSAFE_BASE_RIGHTS = 0x40 | 0x40000 | 0x80000 | 0x10000000;
-
-export function validatePrivateBaseRecords(records, currentUserSid) {
-  if (!Array.isArray(records) || records.length === 0 || typeof currentUserSid !== 'string' || !currentUserSid) return false;
-  return records.every(record => record &&
-    (record.owner === currentUserSid || allowedSystemSids.has(record.owner)) &&
-    record.reparse === false && record.daclPresent === true && Array.isArray(record.grants) &&
-    record.grants.every(grant => grant && typeof grant.sid === 'string' &&
-      (grant.type !== 'Allow' || grant.sid === currentUserSid || allowedSystemSids.has(grant.sid) ||
-        (Number.isInteger(grant.rights) && ((grant.rights >>> 0) & UNSAFE_BASE_RIGHTS) === 0))));
-}
-
 const readAclScript = `
 $ErrorActionPreference = 'Stop'
 $paths = [Console]::In.ReadToEnd() | ConvertFrom-Json
@@ -48,7 +31,7 @@ $result = foreach ($entry in $paths) {
   $acl = Get-Acl -LiteralPath $entry -ErrorAction Stop
   $raw = [Security.AccessControl.RawSecurityDescriptor]::new($acl.GetSecurityDescriptorBinaryForm(), 0)
   $grants = @($acl.GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier]) | ForEach-Object {
-    @{ sid = $_.IdentityReference.Value; type = $_.AccessControlType.ToString(); inherited = $_.IsInherited; rights = [uint32]$_.FileSystemRights.value__ }
+    @{ sid = $_.IdentityReference.Value; type = $_.AccessControlType.ToString(); inherited = $_.IsInherited }
   })
   @{ path = $entry; owner = $acl.GetOwner([Security.Principal.SecurityIdentifier]).Value; reparse = [bool]($item.Attributes -band [IO.FileAttributes]::ReparsePoint); daclPresent = ($null -ne $raw.DiscretionaryAcl); grants = $grants }
 }
@@ -151,46 +134,7 @@ export function assertPrivateDirectorySync(target) {
   }
 }
 
-// Verify a managed chain from a trusted app base to one destination. The base may
-// inherit installer grants, but every component Brisa created below it must keep
-// only the current user, SYSTEM and Administrators. The elevated WireSock writer
-// receives paths below this chain, so an unrelated parent grant is a refusal.
-export function assertPrivateDirectoryChainSync(base, target) {
-  if (process.platform !== 'win32') throw new Error('Brisa private data requires Windows NTFS ACLs.');
-  try {
-    const resolvedBase = path.resolve(base);
-    const resolvedTarget = path.resolve(target);
-    const relative = path.relative(resolvedBase, resolvedTarget);
-    if (path.isAbsolute(relative) || relative === '..' || relative.startsWith(`..${path.sep}`)) throw new Error(PRIVATE_ERROR);
-    const baseStat = fs.lstatSync(resolvedBase);
-    if (baseStat.isSymbolicLink() || !baseStat.isDirectory()) throw new Error(PRIVATE_ERROR);
-    let ancestor = resolvedBase;
-    while (ancestor !== path.dirname(ancestor)) {
-      if (fs.lstatSync(ancestor).isSymbolicLink()) throw new Error(PRIVATE_ERROR);
-      ancestor = path.dirname(ancestor);
-    }
-    const baseRecord = readAclRecordsSync([resolvedBase]);
-    if (!validatePrivateBaseRecords(baseRecord.records, baseRecord.currentUserSid)) throw new Error(PRIVATE_ERROR);
-    if (!relative) return;
-    const components = [];
-    let current = resolvedTarget;
-    while (current.toLowerCase() !== resolvedBase.toLowerCase()) {
-      const stat = fs.lstatSync(current);
-      if (stat.isSymbolicLink() || !stat.isDirectory()) throw new Error(PRIVATE_ERROR);
-      components.unshift(current);
-      const parent = path.dirname(current);
-      if (parent === current) throw new Error(PRIVATE_ERROR);
-      current = parent;
-    }
-    const parsed = readAclRecordsSync(components);
-    if (!validateAclRecords(parsed.records, parsed.currentUserSid)) throw new Error(PRIVATE_ERROR);
-  } catch {
-    throw new Error(PRIVATE_ERROR);
-  }
-}
-
-export function assertPrivateDataTreeSync(root) {
-  if (process.platform !== 'win32') throw new Error('Brisa private data requires Windows NTFS ACLs.');
+export function assertPrivateDataTreeSync(root) {  if (process.platform !== 'win32') throw new Error('Brisa private data requires Windows NTFS ACLs.');
   try {
     const resolved = path.resolve(root);
     const paths = [];
