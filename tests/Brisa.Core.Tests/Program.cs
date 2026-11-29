@@ -421,6 +421,18 @@ var tests = new (string Name, Action Run)[]
             foreach (System.Text.RegularExpressions.Match error in System.Text.RegularExpressions.Regex.Matches(source, thrown))
                 codes.Add(error.Groups["code"].Value);
         }
+        // Códigos que nascem na interface, e não no backend: sem tradução, o usuário perde a
+        // orientação de recuperação. A varredura do backend nunca os encontra.
+        var uiCodes = @"new\(false,\s*""(?<code>[A-Z][A-Z_0-9]{2,})""";
+        var brisa = Path.Combine(root!.FullName, "src", "Brisa");
+        foreach (var file in Directory.EnumerateFiles(brisa, "*.cs", SearchOption.AllDirectories))
+        {
+            if (file.Contains($"{Path.DirectorySeparatorChar}obj{Path.DirectorySeparatorChar}")
+                || file.Contains($"{Path.DirectorySeparatorChar}bin{Path.DirectorySeparatorChar}")) continue;
+            var source = File.ReadAllText(file);
+            foreach (System.Text.RegularExpressions.Match uiCode in System.Text.RegularExpressions.Regex.Matches(source, uiCodes))
+                codes.Add(uiCode.Groups["code"].Value);
+        }
         // Códigos de plataforma que nunca chegam a uma mensagem do produto.
         codes.Remove("ABORT_ERR");
         // Startup codes accompany the existing localized service message as diagnostic ids.
@@ -439,6 +451,36 @@ var tests = new (string Name, Action Run)[]
                 if (!text.Contains($"\"Backend.{code}\"", StringComparison.Ordinal)) missing.Add($"{file}: {code}");
         }
         if (missing.Count > 0) throw new Exception("missing translations: " + string.Join(", ", missing));
+    }),
+    ("WebView2 recovery is offered only for the unavailable verification", () =>
+    {
+        var loc = Brisa.Localization.LocalizationManager.Current;
+        var before = loc.Language;
+        try
+        {
+            Assert(Brisa.Localization.BackendText.RecoveryUrl("VERIFICATION_UNAVAILABLE") == Brisa.Localization.BackendText.WebView2DownloadUrl);
+            Assert(Brisa.Localization.BackendText.RecoveryUrl("VERIFICATION_TIMEOUT") is null);
+            Assert(Brisa.Localization.BackendText.RecoveryUrl(null) is null);
+            var codes = new[] { "VERIFICATION_UNAVAILABLE", "VERIFICATION_LIMIT", "SDK_INSTALLER_STILL_OPEN", "CONNECT_TIMEOUT", "VERIFICATION_TIMEOUT", "UI_BUSY" };
+            var english = new Dictionary<string, string>();
+            var portuguese = new Dictionary<string, string>();
+            loc.Apply(Brisa.Localization.LocalizationManager.English);
+            foreach (var code in codes) english[code] = loc[$"Backend.{code}"];
+            english["WebView2RecoveryPrompt"] = loc["WebView2RecoveryPrompt"];
+            loc.Apply(Brisa.Localization.LocalizationManager.PortugueseBrazil);
+            foreach (var code in codes) portuguese[code] = loc[$"Backend.{code}"];
+            portuguese["WebView2RecoveryPrompt"] = loc["WebView2RecoveryPrompt"];
+            foreach (var key in english.Keys)
+            {
+                Assert(!string.IsNullOrWhiteSpace(english[key]) && english[key] != key);
+                Assert(!string.IsNullOrWhiteSpace(portuguese[key]) && portuguese[key] != key);
+                Assert(english[key] != portuguese[key]);
+            }
+            var shown = Brisa.Localization.BackendText.For("VERIFICATION_UNAVAILABLE", "ignored");
+            Assert(shown.Contains("WebView2", StringComparison.Ordinal));
+            Assert(!shown.Contains("Something went wrong", StringComparison.Ordinal));
+        }
+        finally { loc.Apply(before); }
     }),
     ("a retained error state follows the language without a refresh", () =>
     {

@@ -73,6 +73,13 @@ class UiContracts(unittest.TestCase):
         self.assertIn('InitializeAsync(openAccount: !startupLaunch)', app)
 
 
+    def test_webview2_recovery_links_the_download_page_and_both_languages_prompt(self):
+        code = (ROOT / 'Localization/BackendText.cs').read_text(encoding='utf-8')
+        self.assertIn('https://developer.microsoft.com/microsoft-edge/webview2/', code)
+        for name in ('Strings.resx', 'Strings.pt-BR.resx'):
+            text = (ROOT / 'Localization' / name).read_text(encoding='utf-8')
+            self.assertIn('<data name="WebView2RecoveryPrompt"', text)
+
     def test_tray_and_updater_start_after_first_paint(self):
         # Neither is needed to paint the window: both are created from an idle dispatcher callback.
         app = (ROOT / 'App.xaml.cs').read_text(encoding='utf-8')

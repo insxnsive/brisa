@@ -54,7 +54,7 @@ On first use after upgrading an older preview, Brisa migrates only its recognize
 
 - **Another tunnel is active:** disconnect it in its owning app. Don't kill unfamiliar WireSock processes.
 - **Ownership cannot be verified:** open Brisa as administrator. It refuses to guess which tunnel belongs to it.
-- **Verification won't open:** check that the WebView2 Runtime is installed.
+- **Verification won't open:** check that the WebView2 Runtime is installed. Brisa now offers to open the WebView2 download page, and the Setup.exe and Portable zip installs do not include the runtime.
 - **Update check failed:** keep using the installed version and try again later. A failed download should not replace a working installation.
 
 For reports, include your Brisa version, Windows version and the visible error. Never share credentials, verification codes, session files or the contents of a `.conf` profile.
