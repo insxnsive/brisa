@@ -55,6 +55,12 @@ func jsonErrorResponse(err error) map[string]any {
 		response["retryable"] = false
 		return response
 	}
+	var countryErr *vpn.CountryUnavailableError
+	if errors.As(err, &countryErr) {
+		response["code"] = "COUNTRY_UNAVAILABLE"
+		response["retryable"] = false
+		return response
+	}
 	var hvErr auth.HumanVerificationError
 	if errors.As(err, &hvErr) {
 		response["code"] = hvErr.Code

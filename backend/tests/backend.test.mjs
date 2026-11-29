@@ -28,7 +28,7 @@ const bundledProton = await build({
   logLevel: "silent",
   define: { "import.meta.url": JSON.stringify(pathToFileURL(protonEntry).href) },
 });
-const { classifyProtonError, generateOptimalProtonConfig, loginProton } = await import(
+const { classifyProtonError, generateOptimalProtonConfig, getRoutePings, loginProton } = await import(
   `data:text/javascript;base64,${Buffer.from(bundledProton.outputFiles[0].text).toString("base64")}`
 );
 
@@ -85,6 +85,27 @@ function harness(overrides = {}) {
   });
   return { backend, calls, files, setInspection(value) { inspection = value; } };
 }
+
+test("an expired Proton session clears signedIn and keeps INVALID_SESSION", async () => {
+  let reads = 0;
+  let current = "own-user";
+  const { backend, files } = harness({
+    getSavedSessionUsername: async () => { reads++; return current; },
+    generate: async () => ({ success: false, code: "INVALID_SESSION" }),
+  });
+  files.set(String.raw`C:\native-data\wireguard.conf`, goodConfig);
+  assert.equal((await backend.execute("snapshot", {})).signedIn, true);
+
+  const result = await backend.execute("optimize", {});
+  assert.equal(result.success, false);
+  assert.equal(result.code, "INVALID_SESSION");
+
+  current = "";
+  const after = await backend.execute("snapshot", {});
+  assert.equal(after.signedIn, false);
+  assert.equal(after.username, "");
+  assert.equal(reads >= 2, true);
+});
 
 test("an empty username from a helper hiccup expires after fifteen seconds", async () => {
   let time = 100, reads = 0;
@@ -286,6 +307,46 @@ test("connect rediscovers Discord after start and retains that version for disco
   assert.deepEqual(calls.filter(c => c[0] === "close-discord").map(c => c[1]), [[old], [updated]]);
 });
 
+test("a Squirrel Discord update is followed by snapshot and disconnect", async () => {
+  const old = String.raw`C:\Discord\app-1.0.9258\Discord.exe`;
+  const updated = String.raw`C:\Discord\app-1.0.9259\Discord.exe`;
+  let current = old;
+  const { backend, calls, files, setInspection } = harness({
+    discoverDiscord: async () => [current],
+    start: async () => setInspection({ active: true, owned: true, reliable: true }),
+    discordRunning: async apps => apps.includes(current),
+  });
+  files.set(String.raw`C:\native-data\wireguard.conf`, goodConfig);
+  assert.equal((await backend.execute("connect", {})).success, true);
+  assert.equal((await backend.execute("snapshot", {})).discordRunning, true);
+
+  current = updated;
+  assert.equal((await backend.execute("snapshot", {})).discordRunning, true);
+
+  const result = await backend.execute("disconnect", {});
+  assert.equal(result.success, true);
+  assert.deepEqual(calls.filter(call => call[0] === "launch").at(-1)[1], [updated]);
+});
+
+test("a staged Discord update does not hide the old running client", async () => {
+  const old = String.raw`C:\Discord\app-1.0.9258\Discord.exe`;
+  const staged = String.raw`C:\Discord\app-1.0.9259\Discord.exe`;
+  let discovered = old;
+  const { backend, files, setInspection } = harness({
+    discoverDiscord: async () => [discovered],
+    start: async () => setInspection({ active: true, owned: true, reliable: true }),
+    discordRunning: async apps => apps.every(app => app === old),
+  });
+  files.set(String.raw`C:\native-data\wireguard.conf`, goodConfig);
+  assert.equal((await backend.execute("connect", {})).success, true);
+  assert.equal((await backend.execute("snapshot", {})).discordRunning, true);
+
+  discovered = staged;
+  const snapshot = await backend.execute("snapshot", {});
+  assert.equal(snapshot.discordRunning, true);
+  assert.equal(snapshot.connected, true);
+});
+
 test("rollback rediscovers Discord when startup throws without an active tunnel", async () => {
   const old = String.raw`C:\Discord\app-1.0.9258\Discord.exe`;
   const updated = String.raw`C:\Discord\app-1.0.9259\Discord.exe`;
@@ -300,6 +361,27 @@ test("rollback rediscovers Discord when startup throws without an active tunnel"
   assert.equal(result.code, "START_FAILED_UNCLASSIFIED");
   assert.deepEqual(calls.find(c => c[0] === "launch")[1], [updated]);
   assert.equal(calls.some(c => c[0] === "stop"), false);
+});
+
+test("rollback forces a fresh inspection instead of reusing a cooling-down read", async () => {
+  let phase = "guard";
+  let forced = 0;
+  const { backend, calls, files } = harness({
+    inspect: async (_path, options) => {
+      if (!options?.force) return { active: false, owned: false, reliable: false };
+      forced += 1;
+      if (phase === "guard") return { active: false, owned: false, reliable: true };
+      return forced === 2
+        ? { active: true, owned: true, reliable: true }
+        : { active: false, owned: false, reliable: true };
+    },
+    start: async () => { phase = "rollback"; throw new Error("synthetic startup failure"); },
+  });
+  files.set(String.raw`C:\native-data\wireguard.conf`, goodConfig);
+  assert.equal((await backend.execute("connect", {})).success, false);
+  assert.equal(forced, 3);
+  assert.equal(calls.filter(call => call[0] === "stop").length, 1);
+  assert.equal(calls.filter(call => call[0] === "launch").length, 1);
 });
 
 for (const rollback of [false, true]) {
@@ -1136,14 +1218,50 @@ test("a cancel during the optimize guard stops before the scan begins", async ()
   assert.notEqual(after.code, "MUTATION_BUSY");
 });
 
-test("optimization uses own helper identity and freeOnly until a premium plan is known", async () => {
+test("optimization uses own helper identity and leaves freeOnly unset until a plan is known", async () => {
   const { backend, calls } = harness();
   const result = await backend.execute("optimize", { country: "nl" });
   assert.equal(result.success, true);
   const options = calls.find(call => call[0] === "generate")[1];
   assert.equal(options.username, "own-user");
   assert.equal(options.countries, "NL");
-  assert.equal(options.freeOnly, true);
+  assert.equal(options.freeOnly, undefined);
+  assert.equal(options.allowFreeFallback, true);
+});
+
+test("a known free plan still requests only free servers", async () => {
+  const { backend, calls } = harness({ getPlan: async () => ({ success: true, status: "free" }) });
+  assert.equal((await backend.execute("optimize", {})).success, true);
+  assert.equal(calls.find(call => call[0] === "generate")[1].freeOnly, true);
+  assert.equal(calls.find(call => call[0] === "generate")[1].allowFreeFallback, false);
+});
+
+test("the helper gets a paid-first free fallback only when the tier is unknown", async () => {
+  const fallbackCalls = [];
+  await withMockedProtonHelper(
+    { code: 1, stdout: JSON.stringify({ success: false, code: "COUNTRY_UNAVAILABLE" }) + "\n" },
+    installDir => generateOptimalProtonConfig(installDir, { username: "u", allowFreeFallback: true }),
+    fallbackCalls,
+  );
+  assert.equal(fallbackCalls[0][1].includes("-allow-free-fallback"), true);
+  assert.equal(fallbackCalls[0][1].includes("-free-only"), false);
+
+  const freeCalls = [];
+  await withMockedProtonHelper(
+    { code: 1, stdout: JSON.stringify({ success: false, code: "COUNTRY_UNAVAILABLE" }) + "\n" },
+    installDir => generateOptimalProtonConfig(installDir, { username: "u", freeOnly: true, allowFreeFallback: true }),
+    freeCalls,
+  );
+  assert.equal(freeCalls[0][1].includes("-free-only"), true);
+  assert.equal(freeCalls[0][1].includes("-allow-free-fallback"), false);
+
+  const previewCalls = [];
+  await withMockedProtonHelper(
+    { code: 0, stdout: "[]\n" },
+    installDir => getRoutePings(installDir, { username: "u", countries: ["IS"], allowFreeFallback: true }),
+    previewCalls,
+  );
+  assert.equal(previewCalls[0][1].includes("-allow-free-fallback"), true);
 });
 
 test("import validates an explicit absolute .conf and writes only sanitized native-owned data", async () => {
@@ -1496,14 +1614,78 @@ test("the diagnostics command appends recent events only when there are any", as
   assert.doesNotMatch(plain, /Events \(this session\):\n/);
 });
 
-test("a plan lookup failure is recorded and still falls back to free servers", async () => {
+test("a plan lookup failure is recorded without restricting paid accounts", async () => {
   const diag = createDiagnostics();
   const { backend, calls } = harness({ diag, getPlan: async () => { throw new Error("synthetic network failure"); } });
   const result = await backend.execute("optimize", {});
   assert.equal(result.success, true);
-  assert.equal(calls.find(c => c[0] === "generate")[1].freeOnly, true);
+  assert.equal(calls.find(c => c[0] === "generate")[1].freeOnly, undefined);
+  assert.equal(calls.find(c => c[0] === "generate")[1].allowFreeFallback, true);
   assert.ok(diag.recent().some(line => line.includes("PLAN_LOOKUP_FAILED")));
   assert.doesNotMatch(JSON.stringify(diag.recent()), /synthetic network failure/);
+});
+
+test("a confirmed free plan survives a later plan lookup failure", async () => {
+  let lookups = 0;
+  const { backend, calls } = harness({
+    getPlan: async () => {
+      lookups += 1;
+      if (lookups === 1) return { success: true, status: "free" };
+      throw new Error("synthetic outage");
+    },
+  });
+  assert.equal((await backend.execute("optimize", {})).success, true);
+  assert.equal(calls.filter(c => c[0] === "generate")[0][1].freeOnly, true);
+  assert.equal(calls.filter(c => c[0] === "generate")[0][1].allowFreeFallback, false);
+  assert.equal((await backend.execute("optimize", {})).success, true);
+  assert.equal(calls.filter(c => c[0] === "generate")[1][1].freeOnly, true);
+  assert.equal(calls.filter(c => c[0] === "generate")[1][1].allowFreeFallback, false);
+});
+
+test("a confirmed premium plan stays paid-only during a later lookup failure", async () => {
+  let lookups = 0;
+  const { backend, calls } = harness({
+    getPlan: async () => {
+      lookups += 1;
+      if (lookups === 1) return { success: true, status: "premium" };
+      return { success: false, status: "unknown" };
+    },
+  });
+  assert.equal((await backend.execute("optimize", {})).success, true);
+  assert.equal(calls.filter(c => c[0] === "generate")[0][1].freeOnly, false);
+  assert.equal((await backend.execute("optimize", {})).success, true);
+  assert.equal(calls.filter(c => c[0] === "generate")[1][1].freeOnly, false);
+});
+
+test("route previews reuse the confirmed free tier during a lookup failure", async () => {
+  let lookups = 0;
+  const seen = [];
+  const { backend } = harness({
+    getPlan: async () => {
+      lookups += 1;
+      return lookups === 1 ? { success: true, status: "free" } : { success: false, status: "unknown" };
+    },
+    routePings: async (_dir, _countries, freeOnly, _username, _signal, allowFreeFallback) => {
+      seen.push([freeOnly, allowFreeFallback]);
+      return { pings: {}, unavailable: [] };
+    },
+  });
+  assert.equal((await backend.execute("routePings", { countries: ["IS"] })).success, true);
+  assert.equal((await backend.execute("routePings", { countries: ["IS"] })).success, true);
+  assert.deepEqual(seen, [[true, false], [true, false]]);
+});
+
+test("a cold plan failure asks route previews for a paid first free fallback", async () => {
+  let allowFreeFallback;
+  const { backend } = harness({
+    getPlan: async () => ({ success: false, status: "unknown" }),
+    routePings: async (_dir, _countries, _freeOnly, _username, _signal, allow) => {
+      allowFreeFallback = allow;
+      return { pings: {}, unavailable: [] };
+    },
+  });
+  assert.equal((await backend.execute("routePings", { countries: ["IS"] })).success, true);
+  assert.equal(allowFreeFallback, true);
 });
 
 test("a rejected profile is recorded with its own code", async () => {
@@ -2007,7 +2189,7 @@ const APP_VERSION_UNSUPPORTED_EXPECTED_MESSAGE =
   "Proton no longer accepts this version of Brisa. Update Brisa or import a WireGuard .conf file.";
 const CONTROLLED_CERT_VERSION_ERROR = "Proton no longer accepts this version of Brisa.";
 
-async function withMockedProtonHelper(reply, fn) {
+async function withMockedProtonHelper(reply, fn, calls = null) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "brisa-proton-test-"));
   const helper = path.join(root, "extra", "proton-confgen", process.platform === "win32" ? "proton-confgen.exe" : "proton-confgen");
   fs.mkdirSync(path.dirname(helper), { recursive: true });
@@ -2015,7 +2197,8 @@ async function withMockedProtonHelper(reply, fn) {
   const hadResourcesPath = Object.prototype.hasOwnProperty.call(process, "resourcesPath");
   const prevResourcesPath = process.resourcesPath;
   Object.defineProperty(process, "resourcesPath", { value: root, configurable: true });
-  mock.method(childProcess, "spawn", () => {
+  mock.method(childProcess, "spawn", (...args) => {
+    calls?.push(args);
     const child = new EventEmitter();
     child.stdout = new EventEmitter();
     child.stderr = new EventEmitter();
@@ -2109,6 +2292,45 @@ test("normalizeProtonCertificateFailure and generateOptimalProtonConfig keep con
     normalizeProtonCertificateFailure({ code: "CAPTCHA_REQUIRED", error: "Verify", captchaUrl: "https://verify.proton.me/?token=abc", retryable: true }, "fallback"),
     { success: false, code: "CAPTCHA_REQUIRED", error: "Verify", retryable: true, captchaUrl: "https://verify.proton.me/?token=abc" },
   );
+});
+
+test("normalizeProtonCertificateFailure keeps the structured session-invalid code", () => {
+  assert.deepEqual(
+    normalizeProtonCertificateFailure({ success: false, code: "INVALID_SESSION", error: "expired" }, "fallback"),
+    { success: false, code: "INVALID_SESSION", error: "expired", retryable: false },
+  );
+  assert.equal(
+    normalizeProtonCertificateFailure({ success: false, error: "Sessão Proton expirada ou não encontrada." }, "fallback").code,
+    "INVALID_SESSION",
+  );
+  assert.equal(
+    normalizeProtonCertificateFailure({ success: false, error: "nenhum candidato elegível na busca regional" }, "fallback").code,
+    "COUNTRY_UNAVAILABLE",
+  );
+});
+
+test("an unsupported country keeps COUNTRY_UNAVAILABLE", async () => {
+  const ordinary = "no suitable servers found for countries: [IS]";
+  assert.deepEqual(
+    normalizeProtonCertificateFailure({ success: false, error: ordinary }, ordinary),
+    {
+      success: false,
+      code: "COUNTRY_UNAVAILABLE",
+      error: "No eligible server is available for this account and country. Choose another country or check the plan.",
+      retryable: false,
+    },
+  );
+  assert.equal(
+    normalizeProtonCertificateFailure({ success: false, code: "COUNTRY_UNAVAILABLE", error: ordinary }, "fallback").code,
+    "COUNTRY_UNAVAILABLE",
+  );
+  const { backend } = harness({
+    generate: async () => normalizeProtonCertificateFailure({ success: false, error: ordinary }, "fallback"),
+  });
+  const result = await backend.execute("optimize", { country: "IS" });
+  assert.equal(result.success, false);
+  assert.equal(result.code, "COUNTRY_UNAVAILABLE");
+  assert.match(result.message, /eligible server/i);
 });
 
 test("unstructured vendor prose never triggers APP_VERSION_UNSUPPORTED", () => {

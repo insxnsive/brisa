@@ -30,10 +30,41 @@ func NewServerSelector(cfg *config.Config) *ServerSelector {
 // EligibleServers returns the online servers matching the configured filters,
 // preserving input order. An empty country list matches every country, which is
 // what the listing mode uses; selection always has at least one country set.
+// With AllowFreeFallback, a paid pass runs first and Free servers are used only
+// in countries whose paid pass found no eligible route.
 func EligibleServers(cfg *config.Config, servers []api.LogicalServer) []api.LogicalServer {
+	if !cfg.AllowFreeFallback || cfg.FreeOnly {
+		return eligibleServersForTier(cfg, servers, cfg.FreeOnly)
+	}
+	filtered := eligibleServersForTier(cfg, servers, false)
+	if len(cfg.Countries) == 0 {
+		if len(filtered) == 0 {
+			filtered = eligibleServersForTier(cfg, servers, true)
+		}
+		return filtered
+	}
+	paidCountries := make(map[string]struct{}, len(filtered))
+	for i := range filtered {
+		paidCountries[filtered[i].ExitCountry] = struct{}{}
+	}
+	for i := range servers {
+		if servers[i].Tier != api.TierFree {
+			continue
+		}
+		if _, paid := paidCountries[servers[i].ExitCountry]; paid {
+			continue
+		}
+		if isEligibleWithTier(cfg, &servers[i], true) {
+			filtered = append(filtered, servers[i])
+		}
+	}
+	return filtered
+}
+
+func eligibleServersForTier(cfg *config.Config, servers []api.LogicalServer, freeOnly bool) []api.LogicalServer {
 	filtered := make([]api.LogicalServer, 0, len(servers))
 	for i := range servers {
-		if isEligible(cfg, &servers[i]) {
+		if isEligibleWithTier(cfg, &servers[i], freeOnly) {
 			filtered = append(filtered, servers[i])
 		}
 	}
@@ -41,11 +72,16 @@ func EligibleServers(cfg *config.Config, servers []api.LogicalServer) []api.Logi
 }
 
 func isEligible(cfg *config.Config, server *api.LogicalServer) bool {
+	return isEligibleWithTier(cfg, server, cfg.FreeOnly)
+}
+
+func isEligibleWithTier(cfg *config.Config, server *api.LogicalServer, freeOnly bool) bool {
 	if server.Status != constants.StatusOnline || len(server.Servers) == 0 {
 		return false
 	}
-	// Free tier is opt-in: -free-only selects it exclusively, otherwise it is excluded.
-	if cfg.FreeOnly != (server.Tier == api.TierFree) {
+	// Free tier is opt-in: -free-only selects it exclusively, otherwise it is excluded
+	// unless the caller asked for a paid-first Free fallback.
+	if freeOnly != (server.Tier == api.TierFree) {
 		return false
 	}
 	// Exclusions are about the physical path, so a Smart Routing host counts too:
@@ -58,7 +94,7 @@ func isEligible(cfg *config.Config, server *api.LogicalServer) bool {
 		return false
 	}
 	// The P2P filter does not apply to Secure Core or Free tier selections.
-	if cfg.P2PServersOnly && !cfg.SecureCoreOnly && !cfg.FreeOnly && server.Features&api.FeatureP2P == 0 {
+	if cfg.P2PServersOnly && !cfg.SecureCoreOnly && !freeOnly && server.Features&api.FeatureP2P == 0 {
 		return false
 	}
 	return !cfg.SecureCoreOnly || server.Features&api.FeatureSecureCore != 0
@@ -437,16 +473,26 @@ func pingRank(ping int) int {
 	return ping
 }
 
+// CountryUnavailableError reports an ordinary selection filtered down to zero
+// eligible servers. The typed error lets the JSON contract carry a stable code
+// instead of relying on the caller to match this English wording.
+type CountryUnavailableError struct {
+	Countries []string
+	Suffix    string
+}
+
+func (e *CountryUnavailableError) Error() string {
+	return fmt.Sprintf("no suitable servers found for countries: %v%s", e.Countries, e.Suffix)
+}
+
 func (s *ServerSelector) buildNoServersError() error {
-	errMsg := fmt.Sprintf("no suitable servers found for countries: %v", s.config.Countries)
-
+	suffix := ""
 	if s.config.SecureCoreOnly {
-		errMsg += " with Secure Core"
+		suffix = " with Secure Core"
 	} else if s.config.P2PServersOnly {
-		errMsg += " with P2P support"
+		suffix = " with P2P support"
 	}
-
-	return errors.New(errMsg)
+	return &CountryUnavailableError{Countries: s.config.Countries, Suffix: suffix}
 }
 
 // GetBestPhysicalServer returns the first online physical server, or nil if the

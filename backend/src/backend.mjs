@@ -33,6 +33,8 @@ const FAILURE_MESSAGES = Object.freeze({
   SESSION_PERSISTENCE: "The Proton session could not be saved. Close other Brisa instances and try again.",
   CONFIGURATION_ERROR: "The WireGuard profile could not be generated. Try another route.",
   APP_VERSION_UNSUPPORTED: "Proton no longer accepts this version of Brisa. Update Brisa or import a WireGuard .conf file.",
+  INVALID_SESSION: "Your Proton session expired. Sign in again.",
+  COUNTRY_UNAVAILABLE: "No eligible server is available for this account and country. Choose another country or check the plan.",
   UNKNOWN: "The Proton operation failed. Try again.",
 });
 const safeFailure = code => FAILURE_MESSAGES[code] || "Operation failed. Try again.";
@@ -286,7 +288,7 @@ export function createBackend(deps, paths) {
   };
   const liveTunnelKey = async () => {
     try {
-      const status = await inspect();
+      const status = await inspect({ force: true });
       return status?.reliable === true && status.active === true && status.owned === true ? ownedTunnelKey(status) : null;
     } catch { return null; }
   };
@@ -362,9 +364,9 @@ export function createBackend(deps, paths) {
     await deps.files.writeOwned(paths.statePath, JSON.stringify({ version: 1, mode: value.mode, route: value.route }));
   };
 
-  const inspect = () => deps.inspect(paths.ownedConfigPath);
+  const inspect = options => deps.inspect(paths.ownedConfigPath, options);
   const mutationGuard = async () => {
-    const status = await inspect();
+    const status = await inspect({ force: true });
     if (!status?.reliable) {
       note("guard", "GUARD_UNRELIABLE", { ownPresent: hasOwned(status) });
       return { status, failure: { success: false, message: APP_MESSAGES.WIRESOCK_STATE_UNRELIABLE, code: "WIRESOCK_STATE_UNRELIABLE" } };
@@ -382,7 +384,7 @@ export function createBackend(deps, paths) {
   // Profile-only operations (logout, optimize) never touch the live native profile, so they
   // only need proof that no native tunnel of ours is running, not a readable WireSock state.
   const profileMutationGuard = async (message) => {
-    const status = await inspect();
+    const status = await inspect({ force: true });
     if (hasOwned(status)) {
       note("guard", "GUARD_OWNED_TUNNEL", { ownPresent: true });
       return { status, failure: { success: false, message } };
@@ -405,8 +407,7 @@ export function createBackend(deps, paths) {
   let usernameCache = null;
   let usernameRead = null;
   let usernameEpoch = 0;
-  const invalidateUsername = () => { usernameEpoch++; usernameCache = null; usernameRead = null; };
-  const username = async () => {
+  const invalidateUsername = () => { usernameEpoch++; usernameCache = null; usernameRead = null; };  const username = async () => {
     if (!deps.helperAvailable()) return "";
     const time = now();
     const cacheTtl = usernameCache?.value ? USERNAME_CACHE_TTL_MS : EMPTY_USERNAME_CACHE_TTL_MS;
@@ -425,6 +426,25 @@ export function createBackend(deps, paths) {
     return entry.promise;
   };
 
+  // Last confirmed plan for the current account. A later lookup failure must keep the
+  // free tier instead of silently switching a free account to paid-only selection.
+  let lastPlan = null;
+  const planFor = username => lastPlan && lastPlan.username === username ? lastPlan.freeOnly : undefined;
+  const lookupPlan = async (username, signal) => {
+    let plan;
+    try {
+      plan = await deps.getPlan(paths.dataDir, username, signal);
+    } catch {
+      return { freeOnly: planFor(username), status: "failed" };
+    }
+    if (plan?.success === true && (plan.status === "free" || plan.status === "premium")) {
+      const freeOnly = plan.status !== "premium";
+      lastPlan = { username, freeOnly };
+      return { freeOnly, status: "known" };
+    }
+    return { freeOnly: planFor(username), status: "unknown" };
+  };
+
   const discordApps = async () => {
     const found = await deps.discoverDiscord();
     const valid = [...new Set((Array.isArray(found) ? found : []).filter(value => typeof value === "string" && value.length <= 2048 && !/[\r\n,]/.test(value)))];
@@ -438,20 +458,23 @@ export function createBackend(deps, paths) {
     const currentUsername = await username();
     if (!operation.isCurrent()) return cancelled();
     if (!currentUsername) return { success: false, message: APP_MESSAGES.NOT_SIGNED_IN, code: "NOT_SIGNED_IN" };
-    let freeOnly = true;
+    let freeOnly;
     const planStartedAt = now();
-    try {
-      const plan = await deps.getPlan(paths.dataDir, currentUsername);
-      if (!operation.isCurrent()) return cancelled();
-      freeOnly = !(plan?.success === true && plan.status === "premium");
-      // Recording only: a premium user whose lookup fails still falls back to free servers.
-      if (plan?.success !== true) note("plan", "PLAN_UNKNOWN", { freeOnly });
-    } catch { note("plan", "PLAN_LOOKUP_FAILED", { freeOnly: true }); }
+    const resolvedPlan = await lookupPlan(currentUsername);
+    if (!operation.isCurrent()) return cancelled();
+    freeOnly = resolvedPlan.freeOnly;
+    if (resolvedPlan.status !== "known") {
+      note("plan", resolvedPlan.status === "failed" ? "PLAN_LOOKUP_FAILED" : "PLAN_UNKNOWN", {
+        freeOnly: freeOnly === true,
+        cached: freeOnly !== undefined,
+      });
+    }
     const planMs = Math.max(0, now() - planStartedAt);
     const generated = await deps.generate(paths.dataDir, {
       username: currentUsername,
       countries: payload.country ? payload.country.toUpperCase() : undefined,
       freeOnly,
+      allowFreeFallback: freeOnly === undefined,
       autoPing: true,
       signal: operation.controller.signal,
       humanVerificationToken: payload.humanVerificationToken,
@@ -459,6 +482,7 @@ export function createBackend(deps, paths) {
     });
     if (!operation.isCurrent()) return cancelled();
     const normalized = actionResult(generated);
+    if (!normalized.success && normalized.code === "INVALID_SESSION") invalidateUsername();
     if (normalized.success) {
       const previousState = { mode: state.mode, route: state.route };
       const nextState = { mode: "proton", route: safeRoute(generated) };
@@ -484,7 +508,7 @@ export function createBackend(deps, paths) {
     sessionApps = [];
     resetRoute();
     try {
-      const status = await inspect();
+      const status = await inspect({ force: true });
       if (!status?.reliable || (status.active && !status.owned)) {
         note("stop", "ROLLBACK_BLOCKED");
         return false;
@@ -503,7 +527,7 @@ export function createBackend(deps, paths) {
         });
         if (stopped?.stopped !== true) return false;
       }
-      const restored = await inspect();
+      const restored = await inspect({ force: true });
       if (!restored.reliable || restored.active) return false;
       // Rollback must restore the application as well as its normal route.
       try { apps = refreshApps(apps, await discordApps()); } catch {}
@@ -591,7 +615,22 @@ export function createBackend(deps, paths) {
         const currentUsername = await usernamePromise;
         let discordRunning = false;
         if (tunnelActive && sessionApps.length && !mutationBusy) {
-          try { discordRunning = await deps.discordRunning(sessionApps); } catch {}
+          try {
+            // Status follows the client that was actually running. Discovery answers
+            // which executable a relaunch should use, and a staged Squirrel update
+            // must not hide the still-running older version.
+            discordRunning = await deps.discordRunning(sessionApps);
+            if (!discordRunning) {
+              let candidates = sessionApps;
+              try { candidates = refreshApps(sessionApps, await discordApps()); } catch {}
+              if (candidates.some((app, index) => app !== sessionApps[index])) {
+                if (await deps.discordRunning(candidates)) {
+                  sessionApps = candidates;
+                  discordRunning = true;
+                }
+              }
+            }
+          } catch {}
           const age = lastRouteCheck ? now() - lastRouteCheck : Infinity;
           // Never block a snapshot (or ExitGuard) on the route probes; the verdict lands
           // in a later snapshot once the re-check completes.
@@ -665,10 +704,10 @@ export function createBackend(deps, paths) {
           const currentUsername = await username();
           if (controller.signal.aborted || generation !== enteredGeneration) return staleResult();
           if (!currentUsername) return { success: false, message: APP_MESSAGES.NOT_SIGNED_IN, code: "NOT_SIGNED_IN" };
-          const plan = await deps.getPlan(paths.dataDir, currentUsername, controller.signal);
+          const plan = await lookupPlan(currentUsername, controller.signal);
           if (controller.signal.aborted) return staleResult();
-          const freeOnly = !(plan?.success === true && plan.status === "premium");
-          const summary = await deps.routePings(paths.dataDir, payload.countries, freeOnly, currentUsername, controller.signal);
+          const freeOnly = plan.freeOnly;
+          const summary = await deps.routePings(paths.dataDir, payload.countries, freeOnly, currentUsername, controller.signal, freeOnly === undefined);
           if (controller.signal.aborted) return staleResult();
           return { success: true, pings: summary?.pings ?? {}, unavailable: summary?.unavailable ?? [] };
         })();
@@ -938,6 +977,11 @@ export function createBackend(deps, paths) {
         sessionApps = [];
         resetRoute();
         let discordClosed = false;
+        // Squirrel updates replace the versioned app directory while the tunnel stays up.
+        // Resolve the current executable before cleanup and again before relaunch.
+        if (apps.length) {
+          try { apps = refreshApps(apps, await discordApps()); } catch {}
+        }
         try {
           stage = "closing-discord";
           if (apps.length) {
@@ -957,7 +1001,10 @@ export function createBackend(deps, paths) {
             ? { success: false, code: "STOP_NOT_CONFIRMED_DISCORD_CLOSED", message: APP_MESSAGES.STOP_NOT_CONFIRMED_DISCORD_CLOSED }
             : { success: false, code: "STOP_NOT_CONFIRMED", message: APP_MESSAGES.STOP_NOT_CONFIRMED };
           stage = "starting-discord";
-          if (apps.length) await deps.launchDiscord(apps);
+          if (apps.length) {
+            try { apps = refreshApps(apps, await discordApps()); } catch {}
+            await deps.launchDiscord(apps);
+          }
           return { success: true };
         } catch {
           if (stage === "starting-discord") return { success: false, message: APP_MESSAGES.DISCORD_REOPEN_FAILED, code: "DISCORD_REOPEN_FAILED" };

@@ -367,18 +367,46 @@ export async function getSavedSessionUsername(installDir: string): Promise<strin
   try {
     ensureInstallDir(installDir);
     const exePath = await ensureProtonConfgen(installDir);
+    const sessionFile = getProtonSessionFile(installDir);
+    // The Account view refreshes through a five-second snapshot budget. Keep the local
+    // identity read and the best-effort verification inside that budget; a slow check is
+    // a transient failure, so the cached identity stays valid for the next refresh.
     const res = await runConfgen({
       args: [
         '-session-file',
-        getProtonSessionFile(installDir),
+        sessionFile,
         '-session-username',
         '-json',
       ],
-      timeoutMs: 10_000,
+      timeoutMs: 1_500,
       exePath,
     });
     if (res.code !== 0 || res.json?.success !== true || typeof res.json.username !== 'string') return '';
-    return res.json.username.trim();
+    const username = res.json.username.trim();
+    if (!username) return '';
+    // A saved username alone does not mean the session is still valid. Keep the value on
+    // transport or helper failures, but clear it when the helper explicitly reports expiry.
+    let check;
+    try {
+      check = await runConfgen({
+        args: [
+          '-username',
+          username,
+          '-session-file',
+          sessionFile,
+          '-check-session',
+          '-json',
+        ],
+        timeoutMs: 1_500,
+        exePath,
+      });
+    } catch {
+      // A helper that could not launch, crashed, or timed out says nothing about the
+      // credentials. Only an explicit expiry from a completed check may clear them.
+      return username;
+    }
+    if (check.code === 0 && check.json && check.json.valid !== true && check.json.code === 'INVALID_SESSION' && check.json.retryable !== true) return '';
+    return username;
   } catch {
     return '';
   }
@@ -679,6 +707,7 @@ export async function generateOptimalProtonConfig(
     username: string;
     countries?: string;
     freeOnly?: boolean;
+    allowFreeFallback?: boolean;
     autoPing?: boolean;
     speedTest?: boolean;
     signal?: AbortSignal;
@@ -716,8 +745,10 @@ export async function generateOptimalProtonConfig(
   }
   if (options.speedTest) args.push('-speed-test');
 
-  if (options.freeOnly !== false) {
+  if (options.freeOnly === true) {
     args.push('-free-only');
+  } else if (options.allowFreeFallback === true) {
+    args.push('-allow-free-fallback');
   }
 
   if (options.countries && options.countries.trim()) {
@@ -887,7 +918,7 @@ export interface RoutePingSummary {
  */
 export async function getRoutePings(
   installDir: string,
-  options: { username: string; countries: string[]; freeOnly: boolean; signal?: AbortSignal }
+  options: { username: string; countries: string[]; freeOnly?: boolean; allowFreeFallback?: boolean; signal?: AbortSignal }
 ): Promise<RoutePingSummary> {
   const countries = options.countries.filter(code => /^[A-Z]{2}$/.test(code));
   const summary: RoutePingSummary = { pings: {}, unavailable: [] };
@@ -906,6 +937,7 @@ export async function getRoutePings(
     '-countries', countries.join(','),
   ];
   if (options.freeOnly) args.push('-free-only');
+  else if (options.allowFreeFallback) args.push('-allow-free-fallback');
 
   let res;
   try { res = await runConfgen({ args, timeoutMs: 15000, signal: options.signal, exePath }); }

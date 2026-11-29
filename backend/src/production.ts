@@ -132,13 +132,13 @@ export function createProductionBackend() {
     // Fatos que o log de suporte pode citar. O que não existe aqui é omitido, nunca inventado.
     supportFacts: () => ({ elevated, ...(sessionLease?.trustVerdict ? { trustVerdict: sessionLease.trustVerdict } : {}) }),
     requiresElevation: !elevated,
-    inspect: async (configPath: string) => elevated ? inspectWireSockAsync(configPath) : { active: false, owned: false, reliable: false, services: [], processIds: [], reason: "Run Brisa as administrator to manage WireSock safely.", origin: "unknown", managedServices: [], managedProcessIds: [] },
+    inspect: async (configPath: string, options?: { force?: boolean }) => elevated ? inspectWireSockAsync(configPath, undefined, options) : { active: false, owned: false, reliable: false, services: [], processIds: [], reason: "Run Brisa as administrator to manage WireSock safely.", origin: "unknown", managedServices: [], managedProcessIds: [] },
     getSavedSessionUsername,
     getPlan: getProtonPlan,
     login: loginProton,
     generate: generateOptimalProtonConfig,
-    routePings: (installDir: string, countries: string[], freeOnly: boolean, username: string, signal?: AbortSignal) =>
-      getRoutePings(installDir, { username, countries, freeOnly, signal }),
+    routePings: (installDir: string, countries: string[], freeOnly: boolean | undefined, username: string, signal?: AbortSignal, allowFreeFallback?: boolean) =>
+      getRoutePings(installDir, { username, countries, freeOnly, allowFreeFallback, signal }),
     validateConfig: validateWireGuardConfig,
     sanitizeConfig: sanitizeWireGuardConfig,
     helperAvailable: () => existingRegularFile(helperPath),

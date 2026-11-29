@@ -420,9 +420,9 @@ export function inspectWireSock(configPath?: string, guiConfigPath?: string, sna
     }
     return { active, owned: false, reliable: true, services, processIds, reason, origin, managedServices, managedProcessIds, ownServices, ownProcessIds: ownProcesses.map(process => process.pid) };
 }
-export async function inspectWireSockAsync(configPath?: string, guiConfigPath?: string): Promise<WireSockInspection> {
+export async function inspectWireSockAsync(configPath?: string, guiConfigPath?: string, options?: { force?: boolean }): Promise<WireSockInspection> {
     if (!isWindows()) return inspectWireSock(configPath, guiConfigPath);
-    if (inspectionCoolingDown()) return inspectWireSock(configPath, guiConfigPath, null);
+    if (!options?.force && inspectionCoolingDown()) return inspectWireSock(configPath, guiConfigPath, null);
     const names = VPN_SERVICE_NAMES;
     const run = await runWireSockSnapshotOutsideMainThread(wireSockSnapshotScript(names), 8000);
     if (run.ran) {
@@ -986,7 +986,6 @@ function runCommandAsync(file: string, args: string[], timeoutMs: number, signal
 export const defaultStopRuntime: StopRuntime = {
     run: runCommandAsync,
     async snapshot(names, timeoutMs, signal) {
-        if (inspectionCoolingDown()) return null;
         const script = wireSockSnapshotScript(names);
         const result = await runCommandAsync("powershell.exe", powerShellCommandArgs(script), timeoutMs, signal);
         const output = result.stdout.trim();

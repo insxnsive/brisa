@@ -15,8 +15,6 @@ export function nativeDirectScript(executable: string, configPath: string, resul
   return `\uFEFF$ErrorActionPreference='Stop'
 $resultPath=${literal(resultPath)}
 $cancelPath=${literal(cancelPath)}
-$stdoutPath=${literal(`${resultPath}.stdout`)}
-$stderrPath=${literal(`${resultPath}.stderr`)}
 function Complete([int]$code,[string]$detail){
   try { [IO.File]::WriteAllText(($resultPath+'.tmp'),("$code"+[Environment]::NewLine+"$detail"),[Text.UTF8Encoding]::new($false)); Move-Item -LiteralPath ($resultPath+'.tmp') -Destination $resultPath -Force } catch {}
   exit $code
@@ -41,7 +39,7 @@ try {
   if($processes.Count -ne 0){ throw 'EXTERNAL_PROCESS_ACTIVE' }
   Assert-NotCancelled
   $arguments=@('run','-config',('"'+${literal(configPath)}+'"'),'-log-level','info','-network-lock','disabled')
-  $child=Start-Process -FilePath ${literal(executable)} -ArgumentList $arguments -RedirectStandardOutput $stdoutPath -RedirectStandardError $stderrPath -WindowStyle Hidden -PassThru -ErrorAction Stop
+  $child=Start-Process -FilePath ${literal(executable)} -ArgumentList $arguments -WindowStyle Hidden -PassThru -ErrorAction Stop
   $handle=$child.Handle
   $deadline=(Get-Date).AddSeconds(3)
   do {
@@ -60,9 +58,10 @@ try {
 
 type ExecFailure = { exitCode?: number; timedOut?: boolean };
 
+
 function runPowerShell(args: string[]): Promise<void> {
   return new Promise((resolve, reject) => {
-    execFile("powershell.exe", args, { windowsHide: true, timeout: 120_000 }, error => {
+    execFile("powershell.exe", args, { windowsHide: true, timeout: 120_000, stdio: ["ignore", "ignore", "ignore"] }, error => {
       if (!error) return resolve();
       // Only the exit status and timeout flag; the wrapper's stderr is vendor prose and
       // may carry paths, so it is never carried past this point.
@@ -80,7 +79,7 @@ export async function startNativeWireSock(configPath: string, rawConfig: string,
   if (signal?.aborted) throw new Error("WireSock start was cancelled.");
   const validation = validateWireGuardConfig(rawConfig);
   if (!validation.valid) throw new Error("The WireGuard profile is invalid.");
-  const before = await inspectWireSockAsync(configPath);
+  const before = await inspectWireSockAsync(configPath, undefined, { force: true });
   if (signal?.aborted) throw new Error("WireSock start was cancelled.");
   if (!before.reliable) throw new WireSockStartError("START_STATE_UNRELIABLE");
   if (before.active && !before.owned) throw new WireSockStartError("START_EXTERNAL_ACTIVE");
@@ -156,13 +155,13 @@ export async function startNativeWireSock(configPath: string, rawConfig: string,
     settled.catch(() => {});
   } finally {
     signal?.removeEventListener("abort", markCancelled);
-    for (const file of [staging, scriptPath, resultPath, `${resultPath}.tmp`, cancelPath, `${resultPath}.stdout`, `${resultPath}.stderr`]) {
+    for (const file of [staging, scriptPath, resultPath, `${resultPath}.tmp`, cancelPath]) {
       if (file === cancelPath && cancellationMarked) continue; // A delayed UAC worker must still see cancellation.
       try { fs.rmSync(file, { force: true }); } catch {}
     }
   }
   try {
-    const after = await inspectWireSockAsync(target);
+    const after = await inspectWireSockAsync(target, undefined, { force: true });
     if (signal?.aborted) throw new Error("WireSock start was cancelled.");
     if (!after.reliable) throw new WireSockStartError("START_NOT_CONFIRMED", { reliable: false });
     if (!after.active || !after.owned) throw new WireSockStartError("START_NOT_CONFIRMED", { active: after.active === true, owned: after.owned === true });
