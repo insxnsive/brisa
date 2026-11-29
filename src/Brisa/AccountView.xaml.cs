@@ -91,7 +91,14 @@ public partial class AccountView : UserControl, IAsyncDisposable
             else
             {
                 var username = UsernameBox.Text; var password = PasswordInput.Password; var twoFactor = TwoFactorInput.Password;
-                try { result = await _main.ExecuteWithVerificationAsync("login", (token, method) => new { username, password, twoFactorCode = string.IsNullOrWhiteSpace(twoFactor) ? null : twoFactor, humanVerificationToken = token, humanVerificationMethod = method }, _lifetime.Token); }
+                var trimmedUser = username?.Trim();
+                if (string.IsNullOrWhiteSpace(trimmedUser) || string.IsNullOrEmpty(password))
+                {
+                    _notice = LocalizationManager.Current["SignInRequiredFields"];
+                    Render();
+                    return;
+                }
+                try { result = await _main.ExecuteWithVerificationAsync("login", (token, method) => new { username = trimmedUser, password, twoFactorCode = string.IsNullOrWhiteSpace(twoFactor) ? null : twoFactor, humanVerificationToken = token, humanVerificationMethod = method }, _lifetime.Token); }
                 finally { PasswordInput.Clear(); TwoFactorInput.Clear(); password = ""; twoFactor = ""; }
                 if (_closed) return;
                 if (!result.Success && result.Code is "TWO_FACTOR_REQUIRED" or "2FA_REQUIRED")
@@ -102,7 +109,7 @@ public partial class AccountView : UserControl, IAsyncDisposable
                     Render();
                     return;
                 }
-                if (!result.Success) _twoFactorPrompt = false;
+                if (!result.Success && result.Code is not ("TWO_FACTOR_REQUIRED" or "2FA_REQUIRED" or "TWO_FACTOR_INVALID")) _twoFactorPrompt = false;
             }
             if (_closed) return;
             if (!result.Success) { MessageBox.Show(_main, BackendText.For(result.Code, result.Message, "AccountOperationFailed"), LocalizationManager.Current["Account"], MessageBoxButton.OK, MessageBoxImage.Warning); return; }
