@@ -1575,6 +1575,51 @@ test("a plan lookup failure is recorded without restricting paid accounts", asyn
   assert.doesNotMatch(JSON.stringify(diag.recent()), /synthetic network failure/);
 });
 
+test("a confirmed free plan survives a later plan lookup failure", async () => {
+  let lookups = 0;
+  const { backend, calls } = harness({
+    getPlan: async () => {
+      lookups += 1;
+      if (lookups === 1) return { success: true, status: "free" };
+      throw new Error("synthetic outage");
+    },
+  });
+  assert.equal((await backend.execute("optimize", {})).success, true);
+  assert.equal(calls.filter(c => c[0] === "generate")[0][1].freeOnly, true);
+  assert.equal((await backend.execute("optimize", {})).success, true);
+  assert.equal(calls.filter(c => c[0] === "generate")[1][1].freeOnly, true);
+});
+
+test("a confirmed premium plan stays paid-only during a later lookup failure", async () => {
+  let lookups = 0;
+  const { backend, calls } = harness({
+    getPlan: async () => {
+      lookups += 1;
+      if (lookups === 1) return { success: true, status: "premium" };
+      return { success: false, status: "unknown" };
+    },
+  });
+  assert.equal((await backend.execute("optimize", {})).success, true);
+  assert.equal(calls.filter(c => c[0] === "generate")[0][1].freeOnly, false);
+  assert.equal((await backend.execute("optimize", {})).success, true);
+  assert.equal(calls.filter(c => c[0] === "generate")[1][1].freeOnly, false);
+});
+
+test("route previews reuse the confirmed free tier during a lookup failure", async () => {
+  let lookups = 0;
+  const seen = [];
+  const { backend } = harness({
+    getPlan: async () => {
+      lookups += 1;
+      return lookups === 1 ? { success: true, status: "free" } : { success: false, status: "unknown" };
+    },
+    routePings: async (_dir, _countries, freeOnly) => { seen.push(freeOnly); return { pings: {}, unavailable: [] }; },
+  });
+  assert.equal((await backend.execute("routePings", { countries: ["IS"] })).success, true);
+  assert.equal((await backend.execute("routePings", { countries: ["IS"] })).success, true);
+  assert.deepEqual(seen, [true, true]);
+});
+
 test("a rejected profile is recorded with its own code", async () => {
   const diag = createDiagnostics();
   const { backend, files } = harness({ diag, validateConfig: validateWireGuardConfig, sanitizeConfig: sanitizeWireGuardConfig });

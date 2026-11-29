@@ -407,8 +407,7 @@ export function createBackend(deps, paths) {
   let usernameCache = null;
   let usernameRead = null;
   let usernameEpoch = 0;
-  const invalidateUsername = () => { usernameEpoch++; usernameCache = null; usernameRead = null; };
-  const username = async () => {
+  const invalidateUsername = () => { usernameEpoch++; usernameCache = null; usernameRead = null; };  const username = async () => {
     if (!deps.helperAvailable()) return "";
     const time = now();
     const cacheTtl = usernameCache?.value ? USERNAME_CACHE_TTL_MS : EMPTY_USERNAME_CACHE_TTL_MS;
@@ -427,6 +426,25 @@ export function createBackend(deps, paths) {
     return entry.promise;
   };
 
+  // Last confirmed plan for the current account. A later lookup failure must keep the
+  // free tier instead of silently switching a free account to paid-only selection.
+  let lastPlan = null;
+  const planFor = username => lastPlan && lastPlan.username === username ? lastPlan.freeOnly : undefined;
+  const lookupPlan = async (username, signal) => {
+    let plan;
+    try {
+      plan = await deps.getPlan(paths.dataDir, username, signal);
+    } catch {
+      return { freeOnly: planFor(username), status: "failed" };
+    }
+    if (plan?.success === true && (plan.status === "free" || plan.status === "premium")) {
+      const freeOnly = plan.status !== "premium";
+      lastPlan = { username, freeOnly };
+      return { freeOnly, status: "known" };
+    }
+    return { freeOnly: planFor(username), status: "unknown" };
+  };
+
   const discordApps = async () => {
     const found = await deps.discoverDiscord();
     const valid = [...new Set((Array.isArray(found) ? found : []).filter(value => typeof value === "string" && value.length <= 2048 && !/[\r\n,]/.test(value)))];
@@ -442,13 +460,15 @@ export function createBackend(deps, paths) {
     if (!currentUsername) return { success: false, message: APP_MESSAGES.NOT_SIGNED_IN, code: "NOT_SIGNED_IN" };
     let freeOnly;
     const planStartedAt = now();
-    try {
-      const plan = await deps.getPlan(paths.dataDir, currentUsername);
-      if (!operation.isCurrent()) return cancelled();
-      freeOnly = plan?.success === true ? plan.status !== "premium" : undefined;
-      // A timeout or unknown plan must not restrict a paid account to free servers.
-      if (plan?.success !== true) note("plan", "PLAN_UNKNOWN", { freeOnly: freeOnly === true });
-    } catch { note("plan", "PLAN_LOOKUP_FAILED", { freeOnly: false }); }
+    const resolvedPlan = await lookupPlan(currentUsername);
+    if (!operation.isCurrent()) return cancelled();
+    freeOnly = resolvedPlan.freeOnly;
+    if (resolvedPlan.status !== "known") {
+      note("plan", resolvedPlan.status === "failed" ? "PLAN_LOOKUP_FAILED" : "PLAN_UNKNOWN", {
+        freeOnly: freeOnly === true,
+        cached: freeOnly !== undefined,
+      });
+    }
     const planMs = Math.max(0, now() - planStartedAt);
     const generated = await deps.generate(paths.dataDir, {
       username: currentUsername,
@@ -675,9 +695,9 @@ export function createBackend(deps, paths) {
           const currentUsername = await username();
           if (controller.signal.aborted || generation !== enteredGeneration) return staleResult();
           if (!currentUsername) return { success: false, message: APP_MESSAGES.NOT_SIGNED_IN, code: "NOT_SIGNED_IN" };
-          const plan = await deps.getPlan(paths.dataDir, currentUsername, controller.signal);
+          const plan = await lookupPlan(currentUsername, controller.signal);
           if (controller.signal.aborted) return staleResult();
-          const freeOnly = plan?.success === true ? plan.status !== "premium" : undefined;
+          const freeOnly = plan.freeOnly;
           const summary = await deps.routePings(paths.dataDir, payload.countries, freeOnly, currentUsername, controller.signal);
           if (controller.signal.aborted) return staleResult();
           return { success: true, pings: summary?.pings ?? {}, unavailable: summary?.unavailable ?? [] };
