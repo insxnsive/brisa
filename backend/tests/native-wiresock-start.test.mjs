@@ -56,7 +56,7 @@ test("WireSock setup launches the verified vendor installer visibly, never silen
 
 test("native WireSock start uses direct application mode without global service or process mutation", () => {
   assert.match(source, /['\"]run['\"]/);
-  assert.doesNotMatch(source, /\binstall\s+-|Stop-Service|taskkill|execFileSync|Get-Process[^\n]*Stop-Process/);
+  assert.doesNotMatch(source, /\binstall\s+-|Stop-Service|taskkill|Get-Process[^\n]*Stop-Process/);
   assert.match(source, /Stop-Process -Id \$child\.Id/);
   assert.match(source, /cancel/i);
   assert.ok(source.includes("elevatedPowerShellFileArgs(scriptPath, resultPath)"));
@@ -128,11 +128,15 @@ function nativeHarness({ after = deferred(), beforeActive = false, verdictOk = t
   const candidate = { executable: "sdk.exe", booster: "booster.dll", executableVersion: "1", boosterVersion: "1" };
   const fakeFs = {
     mkdirSync() {}, readdirSync() { return []; }, writeFileSync() {}, rmSync() {}, renameSync() {},
+    mkdtempSync: value => String(value) + "fixture", chmodSync() {}, rmdirSync() {},
+    lstatSync() { return { isSymbolicLink: () => false, isDirectory: () => true, mtimeMs: 0 }; },
     readFileSync() { return "0\nDIRECT_RUNNING: pid=7\n"; },
   };
+  let inspectionForces = 0;
   const deps = {
     process: { platform: "win32", arch: "x64", pid: 123, env: {} }, fs: fakeFs, path: path.win32,
     os: { tmpdir: () => String.raw`C:\temp` },
+    execFileSync: () => '"synthetic\\user","S-1-5-21-1"',
     execFile: (_file, _args, _options, callback) => { wrapper.promise.then(() => callback(null)); },
     elevatedPowerShellFileArgs: () => [], quotePowerShell: value => `'${value}'`,
     WireSockSetupError: class extends Error {},
@@ -141,8 +145,10 @@ function nativeHarness({ after = deferred(), beforeActive = false, verdictOk = t
     ensureWireSockCandidate: async () => candidate,
     findWireSockCandidate: async () => { discoveries++; return candidate; },
     learnCandidateLease: async () => missingLease ? null : { ...candidate, executableDigest: "a".repeat(64), boosterDigest: "b".repeat(64) },
-    inspectWireSockAsync: async () => {
-      if (++inspections === 1) return { reliable: true, active: beforeActive, owned: beforeActive };
+    inspectWireSockAsync: async (_path, _gui, options) => {
+      if (!options?.force) return { reliable: false, active: false, owned: false };
+      inspectionForces += 1;
+      if (inspections === 0) { inspections += 1; return { reliable: true, active: beforeActive, owned: beforeActive }; }
       events.push("inspect-after"); return after.promise;
     },
     formatAllowedApps: () => "Discord.exe", sanitizeWireGuardConfig: raw => raw,
@@ -159,16 +165,75 @@ function nativeHarness({ after = deferred(), beforeActive = false, verdictOk = t
   const controller = new AbortController();
   const pending = start(String.raw`C:\fixture\owned.conf`, "fixture", [String.raw`C:\Discord\Discord.exe`], controller.signal);
   pending.then(() => { completed = true; }, () => { completed = true; });
-  return { events, timer, wrapper, after, pending, controller, get discoveries() { return discoveries; }, get timerSignal() { return timerSignal; }, get completed() { return completed; } };
+  return { events, timer, wrapper, after, pending, controller, get discoveries() { return discoveries; }, get timerSignal() { return timerSignal; }, get completed() { return completed; }, get inspectionForces() { return inspectionForces; } };
 }
 const turn = () => new Promise(resolve => setImmediate(resolve));
 const confirmed = { reliable: true, active: true, owned: true };
 
 test("native WireSock child logs stay outside the private data directory", () => {
   assert.match(source, /os\.tmpdir\(\)/);
-  assert.match(source, /brisa-wiresock-logs/);
+  assert.match(source, /mkdtempSync\(path\.join\(root, LOG_DIR_PREFIX\)\)/);
+  assert.match(source, /icacls\.exe/);
+  assert.match(source, /\/inheritance:r/);
+  assert.match(source, /LOG_RETENTION_MS/);
+  assert.match(source, /cleanupStaleLogDirs/);
   assert.match(source, /nativeDirectScript\(candidate\.executable, target, resultPath, cancelPath, stdoutPath, stderrPath\)/);
-  assert.match(source, /stdoutPath, stderrPath\]/);
+  assert.match(source, /rmdirSync\(logDir\)/);
+
+  const dedicated = directScriptFactory(
+    "fixture.exe",
+    String.raw`C:\native-data\owned.conf`,
+    String.raw`C:\native-data\fixture.result`,
+    String.raw`C:\native-data\fixture.cancel`,
+    String.raw`C:\temp\brisa-wiresock-fixture\stdout.log`,
+    String.raw`C:\temp\brisa-wiresock-fixture\stderr.log`,
+  );
+  assert.match(dedicated, /C:\\temp\\brisa-wiresock-fixture\\stdout\.log/);
+  assert.match(dedicated, /C:\\temp\\brisa-wiresock-fixture\\stderr\.log/);
+  assert.doesNotMatch(dedicated, /native-data[^\n]*\.stdout/);
+});
+
+test("stale WireSock log directories are swept and new ones get a private ACL", () => {
+  const helperText = source.slice(source.indexOf("const LOG_DIR_PREFIX"), source.indexOf("function runPowerShell"));
+  const helperFactory = new Function("fs", "os", "execFileSync", "path",
+    `${transformSync(helperText, { loader: "ts", format: "esm" }).code}\nreturn { cleanupStaleLogDirs, createPrivateLogDir };`);
+  const removed = [];
+  const commands = [];
+  const fsFake = {
+    readdirSync: () => [
+      { name: "brisa-wiresock-old", isDirectory: () => true },
+      { name: "unrelated", isDirectory: () => true },
+    ],
+    lstatSync: () => ({ isSymbolicLink: () => false, isDirectory: () => true, mtimeMs: 0 }),
+    rmSync: target => removed.push(target),
+    mkdtempSync: prefix => `${prefix}new`,
+    chmodSync() {},
+    rmdirSync() {},
+  };
+  const helper = helperFactory(fsFake, { tmpdir: () => String.raw`C:\temp` }, (file, args) => {
+    commands.push([file, args]);
+    if (file === "whoami.exe") return '"fixture","S-1-5-21-1"';
+    return "";
+  }, path.win32);
+
+  helper.cleanupStaleLogDirs(String.raw`C:\temp`);
+  assert.deepEqual(removed, [String.raw`C:\temp\brisa-wiresock-old`]);
+
+  const dir = helper.createPrivateLogDir();
+  assert.equal(dir, String.raw`C:\temp\brisa-wiresock-new`);
+  const acl = commands.find(([file]) => file === "icacls.exe")[1];
+  assert.equal(acl.includes("/inheritance:r"), true);
+  assert.equal(acl.some(value => value.startsWith("*S-1-5-21-1:")), true);
+  assert.equal(acl.some(value => value.includes("S-1-5-18")), true);
+  assert.equal(acl.some(value => value.includes("S-1-5-32-544")), true);
+});
+
+test("native start forces authoritative inspection before and after launch", async () => {
+  const h = nativeHarness();
+  h.wrapper.resolve(); await turn();
+  h.after.resolve(confirmed); await turn();
+  h.timer.resolve(); await h.pending;
+  assert.equal(h.inspectionForces, 2);
 });
 
 test("speed N3 starts settling only after successful wrapper and overlaps inspection", async () => {
@@ -253,7 +318,8 @@ test("speed N2 native start uses the learned lease without another full probe", 
 
 // Run ONLY the service refusal guard, ending before process inspection and launch.
 const directText = source.slice(source.indexOf("export function nativeDirectScript("), source.indexOf("type ExecFailure"));
-const directScript = new Function("quotePowerShell", `${transformSync(directText.replace("export ", ""), { loader: "ts", format: "esm" }).code}\nreturn nativeDirectScript;`)(quotePowerShell)("fixture.exe", "fixture.conf", "fixture.result", "fixture.cancel");
+const directScriptFactory = new Function("quotePowerShell", `${transformSync(directText.replace("export ", ""), { loader: "ts", format: "esm" }).code}\nreturn nativeDirectScript;`)(quotePowerShell);
+const directScript = directScriptFactory("fixture.exe", "fixture.conf", "fixture.result", "fixture.cancel");
 const guardStart = directScript.indexOf("  Assert-NotCancelled\n") + "  Assert-NotCancelled\n".length;
 const serviceGuard = directScript.slice(guardStart, directScript.indexOf("  $processes=@("));
 function guardFixture(fixture) {

@@ -360,8 +360,9 @@ test("rollback forces a fresh inspection instead of reusing a cooling-down read"
   });
   files.set(String.raw`C:\native-data\wireguard.conf`, goodConfig);
   assert.equal((await backend.execute("connect", {})).success, false);
-  assert.equal(forced >= 2, true);
+  assert.equal(forced, 3);
   assert.equal(calls.filter(call => call[0] === "stop").length, 1);
+  assert.equal(calls.filter(call => call[0] === "launch").length, 1);
 });
 
 for (const rollback of [false, true]) {

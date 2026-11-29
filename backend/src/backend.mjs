@@ -288,7 +288,7 @@ export function createBackend(deps, paths) {
   };
   const liveTunnelKey = async () => {
     try {
-      const status = await inspect();
+      const status = await inspect({ force: true });
       return status?.reliable === true && status.active === true && status.owned === true ? ownedTunnelKey(status) : null;
     } catch { return null; }
   };
