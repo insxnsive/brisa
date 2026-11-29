@@ -18,7 +18,11 @@ public partial class MainWindow
 
     internal void RunPrimaryFromTray()
     {
-        if (CanRunPrimaryFromTray) Primary_Click(this, new RoutedEventArgs());
+        if (!CanRunPrimaryFromTray) return;
+        // The Discord restart confirmation lives on Home; bring it forward instead of
+        // changing a button the user cannot see.
+        if (_state.Snapshot?.HasOwnedTunnel != true && CheckDiscordOpen()) ShowFromActivation();
+        Primary_Click(this, new RoutedEventArgs());
     }
 
     /// <summary>Brings the window back from the tray, the taskbar or behind other windows. Shared by the tray and a second launch.</summary>
