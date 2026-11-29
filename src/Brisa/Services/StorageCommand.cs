@@ -1,12 +1,27 @@
 using System;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
-using System.Text.RegularExpressions;
+using System.Runtime.InteropServices;
 
 public static class BrisaStorageCommand
 {
     public const string Flag = "--storage-run";
     static readonly string[] Services = { "wiresock-client-service", "wiresock-pro-client-service" };
+    const uint ScManagerConnect = 0x0001;
+    const uint ServiceQueryStatus = 0x0004;
+    const int ScStatusProcessInfo = 0;
+    const int ErrorServiceDoesNotExist = 1060;
+    const uint ServiceStopped = 1;
+    const uint ServiceStartPending = 2;
+    const uint ServiceStopPending = 3;
+    const uint ServiceRunning = 4;
+    const uint ServiceContinuePending = 5;
+    const uint ServicePausePending = 6;
+    const uint ServicePaused = 7;
+
+    public enum ServiceState { Absent, Stopped, Running, Pending, Paused, Unknown }
+    public enum ProcessState { Absent, Present, Unavailable }
 
     public static int Run(string[] args)
     {
@@ -40,58 +55,108 @@ public static class BrisaStorageCommand
         catch { return 1; }
     }
 
+    public static bool IsIdle(IReadOnlyList<ServiceState> services, ProcessState process)
+    {
+        if (process != ProcessState.Absent) return false;
+        foreach (ServiceState state in services)
+            if (state != ServiceState.Absent && state != ServiceState.Stopped) return false;
+        return true;
+    }
+
+    public static bool IsClientImageName(string name)
+        => String.Equals(name, "wiresock-client", StringComparison.OrdinalIgnoreCase);
+
+    public static ServiceState ServiceStateFromCode(uint state)
+    {
+        switch (state)
+        {
+            case ServiceStopped: return ServiceState.Stopped;
+            case ServiceRunning: return ServiceState.Running;
+            case ServiceStartPending:
+            case ServiceStopPending:
+            case ServiceContinuePending:
+            case ServicePausePending: return ServiceState.Pending;
+            case ServicePaused: return ServiceState.Paused;
+            default: return ServiceState.Unknown;
+        }
+    }
+
     static bool WireSockQuiet()
     {
-        foreach (string name in Services)
-        {
-            if (!ServiceStopped(name)) return false;
-        }
-        return !ClientRunning();
+        var states = new List<ServiceState>(Services.Length);
+        foreach (string name in Services) states.Add(QueryService(name));
+        return IsIdle(states, QueryClient());
     }
 
-    static bool ServiceStopped(string name)
+    static ServiceState QueryService(string name)
     {
-        int code;
-        string output = Tool(Path.Combine(Environment.SystemDirectory, "sc.exe"), "query \"" + name + "\"", out code);
-        if (code == 1060) return true;
-        if (code != 0) return false;
-        Match match = Regex.Match(output, @"STATE\s*:\s*(\d+)");
-        return match.Success && match.Groups[1].Value == "4";
-    }
-
-    static bool ClientRunning()
-    {
-        int code;
-        string output = Tool(Path.Combine(Environment.SystemDirectory, "tasklist.exe"), "/FI \"IMAGENAME eq wiresock-client.exe\" /FO CSV /NH", out code);
-        if (code != 0) return true;
-        return output.IndexOf("wiresock-client.exe", StringComparison.OrdinalIgnoreCase) >= 0;
-    }
-
-    static string Tool(string executable, string arguments, out int code)
-    {
-        code = -1;
+        IntPtr manager = OpenSCManager(null, null, ScManagerConnect);
+        if (manager == IntPtr.Zero) return ServiceState.Unknown;
         try
         {
-            using (var process = Process.Start(new ProcessStartInfo(executable, arguments)
+            IntPtr service = OpenService(manager, name, ServiceQueryStatus);
+            if (service == IntPtr.Zero)
+                return Marshal.GetLastWin32Error() == ErrorServiceDoesNotExist ? ServiceState.Absent : ServiceState.Unknown;
+            try
             {
-                UseShellExecute = false,
-                CreateNoWindow = true,
-                RedirectStandardOutput = true,
-                RedirectStandardError = true,
-            }))
-            {
-                if (process == null) return "";
-                string output = process.StandardOutput.ReadToEnd();
-                process.StandardError.ReadToEnd();
-                if (!process.WaitForExit(10_000))
+                int size = Marshal.SizeOf(typeof(ServiceStatusProcess));
+                IntPtr buffer = Marshal.AllocHGlobal(size);
+                try
                 {
-                    try { process.Kill(true); } catch { }
-                    return "";
+                    int needed;
+                    if (!QueryServiceStatusEx(service, ScStatusProcessInfo, buffer, size, out needed)) return ServiceState.Unknown;
+                    var status = Marshal.PtrToStructure<ServiceStatusProcess>(buffer);
+                    return ServiceStateFromCode(status.CurrentState);
                 }
-                code = process.ExitCode;
-                return output;
+                finally { Marshal.FreeHGlobal(buffer); }
             }
+            finally { CloseServiceHandle(service); }
         }
-        catch { return ""; }
+        finally { CloseServiceHandle(manager); }
     }
+
+    static ProcessState QueryClient()
+    {
+        try
+        {
+            foreach (Process process in Process.GetProcesses())
+            {
+                try
+                {
+                    if (IsClientImageName(process.ProcessName))
+                        return ProcessState.Present;
+                }
+                catch { return ProcessState.Unavailable; }
+                finally { process.Dispose(); }
+            }
+            return ProcessState.Absent;
+        }
+        catch { return ProcessState.Unavailable; }
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    struct ServiceStatusProcess
+    {
+        public uint ServiceType;
+        public uint CurrentState;
+        public uint ControlsAccepted;
+        public uint Win32ExitCode;
+        public uint ServiceSpecificExitCode;
+        public uint CheckPoint;
+        public uint WaitHint;
+        public uint ProcessId;
+        public uint ServiceFlags;
+    }
+
+    [DllImport("advapi32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    static extern IntPtr OpenSCManager(string machineName, string databaseName, uint access);
+
+    [DllImport("advapi32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    static extern IntPtr OpenService(IntPtr manager, string serviceName, uint access);
+
+    [DllImport("advapi32.dll", SetLastError = true)]
+    static extern bool QueryServiceStatusEx(IntPtr service, int infoLevel, IntPtr buffer, int bufferSize, out int bytesNeeded);
+
+    [DllImport("advapi32.dll", SetLastError = true)]
+    static extern bool CloseServiceHandle(IntPtr handle);
 }

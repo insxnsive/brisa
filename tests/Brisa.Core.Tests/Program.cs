@@ -105,6 +105,36 @@ var tests = new (string Name, Action Run)[]
             return process.ExitCode;
         }
     }),
+    ("the storage idle decision accepts only absent or stopped services and absent clients", () =>
+    {
+        var absent = BrisaStorageCommand.ServiceState.Absent;
+        var stopped = BrisaStorageCommand.ServiceState.Stopped;
+        var absentClient = BrisaStorageCommand.ProcessState.Absent;
+        Assert(BrisaStorageCommand.IsIdle(new[] { stopped, absent }, absentClient));
+        Assert(BrisaStorageCommand.IsIdle(new[] { absent, absent }, absentClient));
+        foreach (var state in new[]
+        {
+            BrisaStorageCommand.ServiceState.Running,
+            BrisaStorageCommand.ServiceState.Pending,
+            BrisaStorageCommand.ServiceState.Paused,
+            BrisaStorageCommand.ServiceState.Unknown,
+        })
+        {
+            Assert(!BrisaStorageCommand.IsIdle(new[] { state, absent }, absentClient));
+            Assert(!BrisaStorageCommand.IsIdle(new[] { stopped, state }, absentClient));
+        }
+        Assert(!BrisaStorageCommand.IsIdle(new[] { stopped, absent }, BrisaStorageCommand.ProcessState.Present));
+        Assert(!BrisaStorageCommand.IsIdle(new[] { stopped, absent }, BrisaStorageCommand.ProcessState.Unavailable));
+        Assert(BrisaStorageCommand.IsClientImageName("wiresock-client"));
+        Assert(BrisaStorageCommand.IsClientImageName("WIRESOCK-CLIENT"));
+        Assert(!BrisaStorageCommand.IsClientImageName("wiresock-client-service"));
+        Assert(!BrisaStorageCommand.IsClientImageName("discord"));
+        Assert(BrisaStorageCommand.ServiceStateFromCode(1) == BrisaStorageCommand.ServiceState.Stopped);
+        foreach (var code in new uint[] { 2, 3, 4, 5, 6, 7, 8, 0 })
+            Assert(BrisaStorageCommand.ServiceStateFromCode(code) != BrisaStorageCommand.ServiceState.Stopped);
+        Assert(BrisaStorageCommand.ServiceStateFromCode(4) == BrisaStorageCommand.ServiceState.Running);
+        Assert(BrisaStorageCommand.ServiceStateFromCode(99) == BrisaStorageCommand.ServiceState.Unknown);
+    }),
     ("traffic source looks for a tunnel at most every five seconds", () =>
     {
         var now = new DateTime(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc);
