@@ -360,7 +360,9 @@ public partial class MainWindow : Window
             _confirmDiscordRestart = false;
         PrimaryButton.Content = _confirmDiscordRestart
             ? Localization.LocalizationManager.Current["ConnectConfirmDiscordRestart"]
-            : state.PrimaryLabel;
+            : state.CanRestartElevated && _updates?.HasPendingUpdate == true
+                ? Localization.LocalizationManager.Current["RestartToUpdate"]
+                : state.PrimaryLabel;
         var busy = state.Phase is ConnectionPhase.Loading or ConnectionPhase.Connecting or ConnectionPhase.Disconnecting or ConnectionPhase.Optimizing;
         SetStatusRing(busy);
         UpdateActionAvailability();
@@ -609,7 +611,14 @@ public partial class MainWindow : Window
     {
         if (_currentPage is not null || _navigationBusy || _closing) return;
         if (_state.StartupFailed) { RequestExit(); return; }
-        if (_state.CanRestartElevated) { await (RestartElevatedOverride is not null ? RestartElevatedOverride() : RestartElevatedAsync()); return; }
+        if (_state.CanRestartElevated)
+        {
+            if (_elevationInFlight) return;
+            // Never start an elevation handoff while Velopack has files staged.
+            if (_updates?.HasPendingUpdate == true) { RequestUpdateRestart(); return; }
+            await (RestartElevatedOverride is not null ? RestartElevatedOverride() : RestartElevatedAsync());
+            return;
+        }
         if (UiMutationBusy || !await _operation.WaitAsync(0)) return;
         BeginUiMutation();
         if (_state.RequiresSignIn)
@@ -991,7 +1000,7 @@ public partial class MainWindow : Window
     }
     private void UpdateActionAvailability()
     {
-        var available = !_navigationBusy && !_closing;
+        var available = !_navigationBusy && !_closing && !_elevationInFlight;
         PrimaryButton.IsEnabled = available && _state.PrimaryEnabled && !UiMutationBusy;
         RouteButton.IsEnabled = available && CanChooseRoute;
         AccountButton.IsEnabled = available && !UiMutationBusy;
@@ -1244,6 +1253,7 @@ public partial class MainWindow : Window
             var safeToApplyUpdate = decision.SafeToApplyUpdate;
             if (decision.Warning is { } warning && !_exitConfirm(warning))
             {
+                AbortElevation();
                 _closing = false; _explicitExit = false; _applyUpdateOnExit = false;
                 _lifetime.Dispose(); _lifetime = new();
                 return;
@@ -1258,11 +1268,13 @@ public partial class MainWindow : Window
                 // ownership checks, and backend disposal have all completed.
                 try { _updates?.PrepareApply(restart: _applyUpdateOnExit); } catch { }
             }
+            ClearElevationHandles();
             _canClose = true;
             _ = Dispatcher.BeginInvoke(Close);
         }
         catch (Exception ex)
         {
+            AbortElevation();
             _closing = false; _explicitExit = false; _applyUpdateOnExit = false;
             _lifetime.Dispose(); _lifetime = new();
             _exitWarning(ex is BackendUnavailableException

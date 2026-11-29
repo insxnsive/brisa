@@ -22,7 +22,9 @@ public sealed class SingleInstanceActivation : IDisposable
 
     /// <param name="prefix">Tests pass their own prefix so they never touch the live Local\Brisa.</param>
     /// <param name="waitForPredecessor">A relaunch that expects the old process to leave: wait for its mutex instead of giving up.</param>
-    public SingleInstanceActivation(string prefix = DefaultPrefix, bool waitForPredecessor = false, TimeSpan? waitBudget = null)
+    /// <param name="abort">Signalled by the predecessor when it keeps its window, so the child stops waiting instead of opening a second one.</param>
+    /// <param name="ready">Runs after this instance holds the mutex handle and before it waits, so the predecessor knows the child is attached.</param>
+    public SingleInstanceActivation(string prefix = DefaultPrefix, bool waitForPredecessor = false, TimeSpan? waitBudget = null, WaitHandle? abort = null, Action? ready = null)
     {
         var user = WindowsIdentity.GetCurrent().User!;
         var mutexSecurity = new MutexSecurity();
@@ -34,9 +36,45 @@ public sealed class SingleInstanceActivation : IDisposable
             _owned = created;
             if (!created && waitForPredecessor)
             {
-                try { _owned = _mutex.WaitOne(waitBudget ?? TimeSpan.FromSeconds(30)); }
-                catch (AbandonedMutexException) { _owned = true; }
+                if (abort is null)
+                {
+                    ready?.Invoke();
+                    try { _owned = _mutex.WaitOne(waitBudget ?? TimeSpan.FromSeconds(30)); }
+                    catch (AbandonedMutexException) { _owned = true; }
+                }
+                else
+                {
+                    // The mutex handle exists before Ready goes out. The wait has no deadline:
+                    // a predecessor can sit in an exit warning for as long as the user needs,
+                    // and only Abort or its actual exit should end this wait. Abort is first so
+                    // a cancellation wins a tie.
+                    ready?.Invoke();
+                    try
+                    {
+                        var signalled = WaitHandle.WaitAny([abort, _mutex]);
+                        if (signalled == 1)
+                        {
+                            if (abort.WaitOne(0)) Aborted = true;
+                            else _owned = true;
+                        }
+                        else Aborted = true;
+                    }
+                    catch (AbandonedMutexException)
+                    {
+                        // The predecessor died without releasing. If it also asked us to leave,
+                        // that wins; otherwise the abandoned mutex is now ours.
+                        if (abort.WaitOne(0)) { Aborted = true; try { _mutex.ReleaseMutex(); } catch { } }
+                        else _owned = true;
+                    }
+                }
             }
+            else if (created && abort?.WaitOne(0) == true)
+            {
+                // The predecessor exited but had already cancelled the handoff.
+                Aborted = true;
+                _owned = false;
+            }
+            else if (created) ready?.Invoke();
             IsPrimary = _owned;
         }
         catch (UnauthorizedAccessException)
@@ -55,6 +93,9 @@ public sealed class SingleInstanceActivation : IDisposable
     }
 
     public bool IsPrimary { get; }
+
+    /// <summary>True when the predecessor kept its window and told this child to leave.</summary>
+    public bool Aborted { get; private set; }
 
     private static string ActivationName(string prefix) => $"{prefix}.Activate.{UserSid}";
 
@@ -104,11 +145,12 @@ public sealed class SingleInstanceActivation : IDisposable
 }
 
 /// <summary>What an elevated relaunch tells the new process. Everything here is untrusted text.</summary>
-public sealed record LaunchRequest(int? WaitForPid, bool RefuseUser);
+public sealed record LaunchRequest(int? WaitForPid, bool RefuseUser, string? ElevationToken = null);
 
 public static class LaunchArguments
 {
-    private static readonly Regex SidPattern = new(@"^S-1-5-21-[0-9-]+\z", RegexOptions.CultureInvariant);
+    private static readonly Regex SidPattern = new(@"^S-1-(?:5-21|12-1)-[0-9-]+\z", RegexOptions.CultureInvariant);
+    private static readonly Regex ElevationTokenPattern = new(@"^[0-9a-f]{32}\z", RegexOptions.CultureInvariant);
 
     /// <summary>All ASCII digits, greater than zero, and not this process.</summary>
     public static bool TryParsePid(string? text, int ownPid, out int pid)
@@ -131,6 +173,7 @@ public static class LaunchArguments
     public static LaunchRequest Parse(IReadOnlyList<string> args, int ownPid, string currentSid)
     {
         int? waitPid = null;
+        string? token = null;
         var refuse = false;
         for (var i = 0; i < args.Count; i++)
         {
@@ -145,7 +188,14 @@ public static class LaunchArguments
                 if (!IsAcceptableSid(value) || !string.Equals(value, currentSid, StringComparison.Ordinal)) refuse = true;
                 i++;
             }
+            else if (args[i].Equals("--elevation-token", StringComparison.OrdinalIgnoreCase))
+            {
+                var value = i + 1 < args.Count ? args[i + 1] : null;
+                if (value is null || !ElevationTokenPattern.IsMatch(value)) refuse = true;
+                else token = value;
+                i++;
+            }
         }
-        return new LaunchRequest(waitPid, refuse);
+        return new LaunchRequest(waitPid, refuse, token);
     }
 }

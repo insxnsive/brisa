@@ -57,12 +57,53 @@ public partial class App : System.Windows.Application
                 Shutdown();
                 return;
             }
-            if (launch.WaitForPid is { } waitPid) WaitForPredecessor(waitPid);
-            _instance = new SingleInstanceActivation(waitForPredecessor: launch.WaitForPid is not null);
+            EventWaitHandle? elevationAbort = null;
+            EventWaitHandle? elevationReady = null;
+            if (launch.WaitForPid is { } waitPid)
+            {
+                if (launch.ElevationToken is { } token)
+                {
+                    // A relaunch token is not proof of elevation. Never acknowledge from a
+                    // process that Windows did not actually start with an administrator token.
+                    if (!new System.Security.Principal.WindowsPrincipal(System.Security.Principal.WindowsIdentity.GetCurrent())
+                        .IsInRole(System.Security.Principal.WindowsBuiltInRole.Administrator))
+                    {
+                        Shutdown();
+                        return;
+                    }
+                    try
+                    {
+                        elevationAbort = EventWaitHandle.OpenExisting(
+                            ElevationHandshake.AbortName(SingleInstanceActivation.UserSid, waitPid, token));
+                        elevationReady = EventWaitHandle.OpenExisting(
+                            ElevationHandshake.ReadyName(SingleInstanceActivation.UserSid, waitPid, token));
+                    }
+                    catch (Exception ex) when (ex is WaitHandleCannotBeOpenedException or UnauthorizedAccessException or IOException)
+                    {
+                        elevationAbort?.Dispose();
+                        elevationReady?.Dispose();
+                        Shutdown();
+                        return;
+                    }
+                }
+                else
+                {
+                    // A launch from a build that predates the handshake: keep the old wait.
+                    WaitForPredecessor(waitPid);
+                }
+            }
+            _instance = new SingleInstanceActivation(
+                waitForPredecessor: launch.WaitForPid is not null,
+                abort: elevationAbort,
+                // Ready goes out only after the mutex handle is open and before the wait.
+                ready: elevationReady is null ? null : () => { try { elevationReady.Set(); } catch (ObjectDisposedException) { } });
+            elevationAbort?.Dispose();
+            elevationReady?.Dispose();
             if (!_instance.IsPrimary)
             {
                 // Another copy is running, possibly elevated: hand it the foreground and leave.
-                SingleInstanceActivation.SignalPrimary();
+                // An aborted handoff means the old window stayed open, so do not signal it.
+                if (!_instance.Aborted) SingleInstanceActivation.SignalPrimary();
                 ReleaseSingleInstance();
                 Shutdown();
                 return;

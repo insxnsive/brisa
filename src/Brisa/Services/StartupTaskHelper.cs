@@ -36,7 +36,9 @@ public static class StartupTaskHelper
     public const int SchtasksFailed = 5;
     public const int WrongExecutable = 6;
 
-    private static readonly Regex SidPattern = new(@"^S-1-5-21-[0-9-]+\z", RegexOptions.CultureInvariant);
+    // S-1-5-21 is an on-premises or machine account; S-1-12-1 is the Entra ID form used
+    // by Microsoft accounts joined to a tenant. Well known groups and services do not match.
+    private static readonly Regex SidPattern = new(@"^S-1-(?:5-21|12-1)-[0-9-]+\z", RegexOptions.CultureInvariant);
 
     public static bool IsAcceptableSid(string? sid) => sid is { Length: > 0 and <= 184 } && SidPattern.IsMatch(sid);
 

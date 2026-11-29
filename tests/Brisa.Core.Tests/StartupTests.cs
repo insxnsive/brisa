@@ -149,6 +149,11 @@ static class StartupTests
             foreach (var bad in new[] { "S-1-1-0", "S-1-5-18", "S-1-5-32-544", "S-1-5-11", "S-1-5-21-", "S-1-5-21-1-2-3-1001\n", " S-1-5-21-1-2-3-1001", "s-1-5-21-1-2-3-1001", "S-1-5-21-1-2-3-1001;", "", "S-1-5-21-" + new string('1', 200) })
                 Check(!LaunchArguments.IsAcceptableSid(bad), "must refuse SID [" + bad + "]");
             Check(LaunchArguments.IsAcceptableSid(UserSidExample), "a domain or machine account SID");
+            const string EntraSid = "S-1-12-1-1111111111-222222222-3333333333-444444444";
+            Check(LaunchArguments.IsAcceptableSid(EntraSid), "an Entra ID account SID");
+            Check(!LaunchArguments.Parse(["--expect-user-sid", EntraSid], 1, EntraSid).RefuseUser, "a matching Entra ID SID");
+            Check(LaunchArguments.Parse(["--expect-user-sid", EntraSid], 1, UserSidExample).RefuseUser, "an Entra ID SID for another account is refused");
+            Check(StartupTaskHelper.IsAcceptableSid(EntraSid), "the startup helper accepts an Entra ID SID");
             var ok = LaunchArguments.Parse(["--startup", "--expect-user-sid", UserSidExample], 1, UserSidExample);
             Check(!ok.RefuseUser && ok.WaitForPid is null, "matching SID");
             Check(LaunchArguments.Parse(["--expect-user-sid", OtherSidExample], 1, UserSidExample).RefuseUser, "a different account is refused");

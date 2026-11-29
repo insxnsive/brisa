@@ -223,10 +223,12 @@ var tests = new (string Name, Action Run)[]
         Throws<InvalidOperationException>(() => ExitGuard.StopOwnedAsync(backend, false).GetAwaiter().GetResult());
         Assert(!backend.Commands.Contains("disconnect"));
     }),
-    ("exit retry joins a timed-out cancellation", () =>
+    ("exit allows a timed-out cancellation when no operation may be active", () =>
     {
         var backend = new DelayedCancelBackend();
-        Throws<TimeoutException>(() => ExitGuard.StopOwnedAsync(backend, false).GetAwaiter().GetResult());
+        var first = ExitGuard.StopOwnedAsync(backend, false);
+        Assert(!first.GetAwaiter().GetResult());
+        // The retry joins the same cancellation attempt instead of starting another one.
         var retry = ExitGuard.StopOwnedAsync(backend, false);
         Assert(backend.CancelCalls == 1 && !retry.IsCompleted);
         backend.ReleaseCancel.TrySetResult();
