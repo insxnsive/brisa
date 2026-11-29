@@ -257,4 +257,9 @@
   <data name="NotificationsKindRelease" xml:space="preserve"><value>Versão</value></data>
   <data name="NotificationsKindSecurity" xml:space="preserve"><value>Segurança</value></data>
   <data name="NotificationsOpenLink" xml:space="preserve"><value>Abrir link</value></data>
+  <data name="ExitGuardInstallerUnknown" xml:space="preserve"><value>O status da instalação do WireSock é desconhecido e uma janela do instalador do WireSock pode ainda estar aberta. O Discord foi fechado. Sair do Brisa mesmo assim? Confira o túnel antes de reconectar.</value></data>
+  <data name="ExitGuardOwnershipUnverified" xml:space="preserve"><value>Não foi possível verificar o dono do túnel. O aplicativo fica aberto.</value></data>
+  <data name="ExitGuardMixedTunnel" xml:space="preserve"><value>O túnel do Brisa continua ativo junto com outro túnel do WireSock. Feche o outro túnel e tente sair de novo. O Brisa fica aberto.</value></data>
+  <data name="ExitGuardStopFailed" xml:space="preserve"><value>Não foi possível parar o túnel nativo com segurança. O aplicativo fica aberto.</value></data>
+  <data name="ExitGuardDisconnectUnconfirmed" xml:space="preserve"><value>Não foi possível confirmar a desconexão. O aplicativo fica aberto.</value></data>
 </root>

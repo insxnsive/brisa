@@ -1,4 +1,5 @@
 using System.Runtime.CompilerServices;
+using Brisa.Localization;
 
 namespace Brisa.Services;
 
@@ -39,24 +40,24 @@ public static class ExitGuard
         // unreliable. That must not become a one-way door: the raw inspection is still valid,
         // so an app with no owned tunnel may leave, without authorizing an update.
         if (!state.Reliable && state.InspectionReliable && !state.HasOwnedTunnel)
-            return new ExitDecision(false, "WireSock installation status is unknown, and a WireSock installer window may still be open. Discord was closed. Exit Brisa anyway? Check the tunnel before reconnecting.");
+            return new ExitDecision(false, LocalizationManager.Current["ExitGuardInstallerUnknown"]);
         if (!state.Reliable && (nativeOperationMayBeActive || state.HasOwnedTunnel))
-            throw new InvalidOperationException("Tunnel ownership could not be verified. The app will stay open.");
+            throw new InvalidOperationException(LocalizationManager.Current["ExitGuardOwnershipUnverified"]);
         // Mixed ownership: Brisa's tunnel cannot be stopped while another one exists, and
         // exiting anyway would leave it running behind the user's back.
         if (state.HasOwnedTunnel && state.ExternalTunnel)
-            throw new InvalidOperationException("Brisa's tunnel is still running alongside another WireSock tunnel. Close the other tunnel and retry exiting. Brisa will stay open.");
+            throw new InvalidOperationException(LocalizationManager.Current["ExitGuardMixedTunnel"]);
         if (state.HasOwnedTunnel && state.Reliable && !state.ExternalTunnel)
         {
             // A stop plus the Discord relaunch can take well over the snapshot budget, so the
             // disconnect gets its own, larger one.
             using var disconnectBudget = new CancellationTokenSource(TimeSpan.FromSeconds(60));
             var result = await backend.CommandAsync("disconnect", new { }, disconnectBudget.Token);
-            if (!result.Success) throw new InvalidOperationException("The native tunnel could not be stopped safely. The app will stay open.");
+            if (!result.Success) throw new InvalidOperationException(LocalizationManager.Current["ExitGuardStopFailed"]);
             using var afterBudget = new CancellationTokenSource(TimeSpan.FromSeconds(20));
             var after = await backend.SnapshotAsync(afterBudget.Token);
             if (after.HasOwnedTunnel || !after.Reliable)
-                throw new InvalidOperationException("Disconnection could not be confirmed. The app will stay open.");
+                throw new InvalidOperationException(LocalizationManager.Current["ExitGuardDisconnectUnconfirmed"]);
         }
         return new ExitDecision(state.Reliable);
     }

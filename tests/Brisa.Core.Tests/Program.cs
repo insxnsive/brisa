@@ -233,6 +233,43 @@ var tests = new (string Name, Action Run)[]
         retry.GetAwaiter().GetResult();
         Assert(backend.CancelCalls == 1 && backend.PeakCancellations == 1);
     }),
+    ("exit guard copy is localized and keeps the old English text", () =>
+    {
+        var loc = Brisa.Localization.LocalizationManager.Current;
+        var before = loc.Language;
+        try
+        {
+            loc.Apply(Brisa.Localization.LocalizationManager.English);
+
+            var unknown = new UiTestBackendClient(new NativeSnapshot(false, false, false, true, "u", null, InspectionReliable: true, InstallerUnknown: true)) { RefuseCancel = true };
+            var decision = ExitGuard.DecideAsync(unknown, true).GetAwaiter().GetResult();
+            Assert(decision.Warning == "WireSock installation status is unknown, and a WireSock installer window may still be open. Discord was closed. Exit Brisa anyway? Check the tunnel before reconnecting.");
+
+            var unverified = Capture<InvalidOperationException>(() => ExitGuard.StopOwnedAsync(new UiTestBackendClient(new(true, false, false, false, "", null)), false).GetAwaiter().GetResult());
+            Assert(unverified.Message == "Tunnel ownership could not be verified. The app will stay open.");
+
+            var mixed = Capture<InvalidOperationException>(() => ExitGuard.StopOwnedAsync(new UiTestBackendClient(new NativeSnapshot(false, true, true, true, "u", null, OwnedTunnelPresent: true)), false).GetAwaiter().GetResult());
+            Assert(mixed.Message == "Brisa's tunnel is still running alongside another WireSock tunnel. Close the other tunnel and retry exiting. Brisa will stay open.");
+
+            // The failed-stop and unconfirmed-disconnect paths are unreachable with the fixture
+            // backend (it always stops cleanly), so those two keys are checked at the resource.
+            Assert(loc["ExitGuardStopFailed"] == "The native tunnel could not be stopped safely. The app will stay open.");
+            Assert(loc["ExitGuardDisconnectUnconfirmed"] == "Disconnection could not be confirmed. The app will stay open.");
+
+            loc.Apply(Brisa.Localization.LocalizationManager.PortugueseBrazil);
+
+            var decisionPt = ExitGuard.DecideAsync(new UiTestBackendClient(new NativeSnapshot(false, false, false, true, "u", null, InspectionReliable: true, InstallerUnknown: true)) { RefuseCancel = true }, true).GetAwaiter().GetResult();
+            Assert(decisionPt.Warning == loc["ExitGuardInstallerUnknown"]);
+            Assert(decisionPt.Warning != "WireSock installation status is unknown, and a WireSock installer window may still be open. Discord was closed. Exit Brisa anyway? Check the tunnel before reconnecting.");
+
+            Assert(Capture<InvalidOperationException>(() => ExitGuard.StopOwnedAsync(new UiTestBackendClient(new(true, false, false, false, "", null)), false).GetAwaiter().GetResult()).Message == loc["ExitGuardOwnershipUnverified"]);
+            Assert(Capture<InvalidOperationException>(() => ExitGuard.StopOwnedAsync(new UiTestBackendClient(new NativeSnapshot(false, true, true, true, "u", null, OwnedTunnelPresent: true)), false).GetAwaiter().GetResult()).Message == loc["ExitGuardMixedTunnel"]);
+
+            Assert(loc["ExitGuardStopFailed"] != "The native tunnel could not be stopped safely. The app will stay open.");
+            Assert(loc["ExitGuardDisconnectUnconfirmed"] != "Disconnection could not be confirmed. The app will stay open.");
+        }
+        finally { loc.Apply(before); }
+    }),
     ("malformed verification fields are rejected without throwing", () =>
     {
         VerificationPolicy.TryParseChallenge("https://vpn-api.proton.me/core/v4/captcha?Token=abc123", out var challenge);
@@ -534,6 +571,7 @@ return failures.Count == 0 ? 0 : 1;
 
 static void Assert(bool condition) { if (!condition) throw new InvalidOperationException("assertion failed"); }
 static void Throws<T>(Action action) where T : Exception { try { action(); } catch (T) { return; } throw new InvalidOperationException($"expected {typeof(T).Name}"); }
+static T Capture<T>(Action action) where T : Exception { try { action(); } catch (T ex) { return ex; } throw new InvalidOperationException($"expected {typeof(T).Name}"); }
 
 sealed class FixtureUpdateClient(string currentVersion, string? offeredVersion) : IUpdateClient
 {

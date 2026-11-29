@@ -64,6 +64,19 @@ class UiContracts(unittest.TestCase):
         self.assertIn('level="asInvoker"', manifest)
         self.assertNotIn('requireAdministrator', manifest)
 
+    def test_verification_window_and_exit_guard_have_no_hardcoded_english(self):
+        xaml = (ROOT / 'VerificationWindow.xaml').read_text(encoding='utf-8')
+        self.assertNotIn('Verification required', xaml)
+        self.assertNotIn('Complete the Proton verification', xaml)
+        self.assertNotIn('Content="Cancel"', xaml)
+        self.assertIn('xmlns:loc="clr-namespace:Brisa.Localization"', xaml)
+        self.assertIn('{loc:Loc VerificationRequired}', xaml)
+        self.assertIn('{loc:Loc VerificationHelper}', xaml)
+        self.assertIn('{loc:Loc Cancel}', xaml)
+        guard = (ROOT / 'Services/ExitGuard.cs').read_text(encoding='utf-8')
+        for literal in ('"Tunnel ownership', '"Disconnection could', '"The native tunnel', '"WireSock installation status'):
+            self.assertNotIn(literal, guard)
+
     def test_startup_flag_is_written_quoted_and_read_case_insensitively(self):
         settings = (ROOT / 'Services/SettingsStore.cs').read_text(encoding='utf-8')
         self.assertRegex(settings, r'\\"{Environment\.ProcessPath}\\" --startup')
