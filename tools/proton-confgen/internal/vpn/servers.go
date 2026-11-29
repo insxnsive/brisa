@@ -30,12 +30,33 @@ func NewServerSelector(cfg *config.Config) *ServerSelector {
 // EligibleServers returns the online servers matching the configured filters,
 // preserving input order. An empty country list matches every country, which is
 // what the listing mode uses; selection always has at least one country set.
-// With AllowFreeFallback, a paid-only pass runs first and Free servers are used
-// only when that pass has no eligible route.
+// With AllowFreeFallback, a paid pass runs first and Free servers are used only
+// in countries whose paid pass found no eligible route.
 func EligibleServers(cfg *config.Config, servers []api.LogicalServer) []api.LogicalServer {
-	filtered := eligibleServersForTier(cfg, servers, cfg.FreeOnly)
-	if len(filtered) == 0 && cfg.AllowFreeFallback && !cfg.FreeOnly {
-		filtered = eligibleServersForTier(cfg, servers, true)
+	if !cfg.AllowFreeFallback || cfg.FreeOnly {
+		return eligibleServersForTier(cfg, servers, cfg.FreeOnly)
+	}
+	filtered := eligibleServersForTier(cfg, servers, false)
+	if len(cfg.Countries) == 0 {
+		if len(filtered) == 0 {
+			filtered = eligibleServersForTier(cfg, servers, true)
+		}
+		return filtered
+	}
+	paidCountries := make(map[string]struct{}, len(filtered))
+	for i := range filtered {
+		paidCountries[filtered[i].ExitCountry] = struct{}{}
+	}
+	for i := range servers {
+		if servers[i].Tier != api.TierFree {
+			continue
+		}
+		if _, paid := paidCountries[servers[i].ExitCountry]; paid {
+			continue
+		}
+		if isEligibleWithTier(cfg, &servers[i], true) {
+			filtered = append(filtered, servers[i])
+		}
 	}
 	return filtered
 }

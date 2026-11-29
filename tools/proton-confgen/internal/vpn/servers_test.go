@@ -431,6 +431,60 @@ func TestAllowFreeFallbackLeavesFreeCountryUsableDuringPlanOutage(t *testing.T) 
 	if got := EligibleServers(cfg, servers); len(got) != 1 || got[0].Tier == api.TierFree {
 		t.Fatalf("paid country preview = %v; want only the paid server", got)
 	}
+
+	// A multi-country listing applies the fallback per country, not once for the batch.
+	cfg.Countries = []string{"US", "CH"}
+	multi := EligibleServers(cfg, servers)
+	if len(multi) != 2 {
+		t.Fatalf("multi-country fallback = %v; want the Free US and paid CH servers", multi)
+	}
+	freeSeen := false
+	for _, server := range multi {
+		if server.Tier == api.TierFree && server.ExitCountry == "US" {
+			freeSeen = true
+		}
+	}
+	if !freeSeen {
+		t.Fatalf("multi-country fallback dropped the Free US server: %v", multi)
+	}
+}
+
+func TestAllowFreeFallbackAppliesPerCountryInRealListing(t *testing.T) {
+	list := []api.LogicalServer{server("US", api.TierFree, 0), server("NL", api.TierPlus, 0)}
+	stub := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case constants.VPNSettingsPath:
+			http.Error(w, "synthetic plan endpoint outage", http.StatusServiceUnavailable)
+		case constants.LogicalsPath:
+			_ = json.NewEncoder(w).Encode(api.LogicalsResponse{Code: 1000, LogicalServers: list})
+		default:
+			t.Errorf("unexpected API route %s", r.URL.Path)
+			http.NotFound(w, r)
+		}
+	}))
+	defer stub.Close()
+
+	cfg := &config.Config{
+		APIURL:            stub.URL,
+		Countries:         []string{"CA", "DE", "JP", "NL", "US"},
+		AllowFreeFallback: true,
+	}
+	client := NewClient(cfg, &api.Session{})
+	if _, err := client.GetAccountPlan(); err == nil {
+		t.Fatal("expected plan failure")
+	}
+	servers, err := client.GetServers()
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := EligibleServers(cfg, servers)
+	seen := map[string]string{}
+	for _, server := range got {
+		seen[server.ExitCountry] = api.GetTierName(server.Tier)
+	}
+	if len(got) != 2 || seen["US"] != api.GetTierName(api.TierFree) || seen["NL"] != api.GetTierName(api.TierPlus) {
+		t.Fatalf("multi-country listing = %v; want Free US and paid NL", got)
+	}
 }
 
 func TestExcludedHostCountryIsNotEligible(t *testing.T) {
