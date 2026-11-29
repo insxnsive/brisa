@@ -112,7 +112,7 @@ public partial class AccountView : UserControl, IAsyncDisposable
                 if (!result.Success && result.Code is not ("TWO_FACTOR_REQUIRED" or "2FA_REQUIRED" or "TWO_FACTOR_INVALID")) _twoFactorPrompt = false;
             }
             if (_closed) return;
-            if (!result.Success) { MessageBox.Show(_main, BackendText.For(result.Code, result.Message, "AccountOperationFailed"), LocalizationManager.Current["Account"], MessageBoxButton.OK, MessageBoxImage.Warning); return; }
+            if (!result.Success) { BackendText.Show(_main, result.Code, result.Message, LocalizationManager.Current["Account"], "AccountOperationFailed"); return; }
             // A successful sign-out can still carry a warning, for example that the native
             // tunnel profile was kept because ownership could not be verified.
             if (!string.IsNullOrWhiteSpace(result.Message)) _notice = BackendText.For(result.Code, result.Message);

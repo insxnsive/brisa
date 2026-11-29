@@ -64,6 +64,19 @@ class UiContracts(unittest.TestCase):
         self.assertIn('level="asInvoker"', manifest)
         self.assertNotIn('requireAdministrator', manifest)
 
+    def test_verification_window_and_exit_guard_have_no_hardcoded_english(self):
+        xaml = (ROOT / 'VerificationWindow.xaml').read_text(encoding='utf-8')
+        self.assertNotIn('Verification required', xaml)
+        self.assertNotIn('Complete the Proton verification', xaml)
+        self.assertNotIn('Content="Cancel"', xaml)
+        self.assertIn('xmlns:loc="clr-namespace:Brisa.Localization"', xaml)
+        self.assertIn('{loc:Loc VerificationRequired}', xaml)
+        self.assertIn('{loc:Loc VerificationHelper}', xaml)
+        self.assertIn('{loc:Loc Cancel}', xaml)
+        guard = (ROOT / 'Services/ExitGuard.cs').read_text(encoding='utf-8')
+        for literal in ('"Tunnel ownership', '"Disconnection could', '"The native tunnel', '"WireSock installation status'):
+            self.assertNotIn(literal, guard)
+
     def test_startup_flag_is_written_quoted_and_read_case_insensitively(self):
         settings = (ROOT / 'Services/SettingsStore.cs').read_text(encoding='utf-8')
         self.assertRegex(settings, r'\\"{Environment\.ProcessPath}\\" --startup')
@@ -72,6 +85,13 @@ class UiContracts(unittest.TestCase):
         # A logon launch must not jump into Account, or the limited-access Home is never seen.
         self.assertIn('InitializeAsync(openAccount: !startupLaunch)', app)
 
+
+    def test_webview2_recovery_links_the_download_page_and_both_languages_prompt(self):
+        code = (ROOT / 'Localization/BackendText.cs').read_text(encoding='utf-8')
+        self.assertIn('https://developer.microsoft.com/microsoft-edge/webview2/', code)
+        for name in ('Strings.resx', 'Strings.pt-BR.resx'):
+            text = (ROOT / 'Localization' / name).read_text(encoding='utf-8')
+            self.assertIn('<data name="WebView2RecoveryPrompt"', text)
 
     def test_tray_and_updater_start_after_first_paint(self):
         # Neither is needed to paint the window: both are created from an idle dispatcher callback.

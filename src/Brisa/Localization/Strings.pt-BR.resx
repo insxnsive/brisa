@@ -131,6 +131,7 @@
   <data name="ServiceStoppedUnsafe" xml:space="preserve"><value>O serviço nativo parou enquanto uma conexão pode estar ativa. O Brisa não consegue confirmar uma desconexão segura.</value></data>
   <data name="ServiceStoppingRetry" xml:space="preserve"><value>O serviço ainda não terminou de parar. Tente sair de novo.</value></data>
   <data name="VerificationRejected" xml:space="preserve"><value>O endereço de verificação foi recusado.</value></data>
+  <data name="WebView2RecoveryPrompt" xml:space="preserve"><value>Abrir agora a página da Microsoft para baixar o WebView2 Runtime?</value></data>
   <data name="SecondaryWindowFailed" xml:space="preserve"><value>A janela secundária não carregou.</value></data>
   <data name="SaveLogFilter" xml:space="preserve"><value>Arquivo de texto (*.txt)|*.txt</value></data>
   <data name="TrayOpen" xml:space="preserve"><value>Abrir</value></data>
@@ -229,6 +230,12 @@
   <data name="Backend.SDK_INSTALL_STAYS_OPEN" xml:space="preserve"><value>O status da instalação do WireSock é desconhecido. O Brisa vai ficar aberto; reinicie o Brisa antes de tentar de novo.</value></data>
   <data name="Backend.SDK_INSTALL_DISCORD_CLOSED" xml:space="preserve"><value>O Discord foi fechado; abra-o de novo manualmente.</value></data>
   <data name="Backend.CANCEL_RESTORE_UNCONFIRMED" xml:space="preserve"><value>O cancelamento não conseguiu confirmar a volta da rota normal. Verifique o status do túnel e o Discord antes de tentar de novo.</value></data>
+  <data name="Backend.VERIFICATION_UNAVAILABLE" xml:space="preserve"><value>Não foi possível iniciar a janela de verificação. Instale ou repare o Microsoft Edge WebView2 Runtime e tente de novo.</value></data>
+  <data name="Backend.VERIFICATION_LIMIT" xml:space="preserve"><value>Não foi possível concluir a verificação depois de duas tentativas. Tente de novo em instantes.</value></data>
+  <data name="Backend.SDK_INSTALLER_STILL_OPEN" xml:space="preserve"><value>O instalador do WireSock ainda está aberto. Conclua ou cancele na janela do instalador do Windows e tente de novo.</value></data>
+  <data name="Backend.CONNECT_TIMEOUT" xml:space="preserve"><value>A conexão demorou demais e foi interrompida. Confira o status da conexão e tente de novo.</value></data>
+  <data name="Backend.VERIFICATION_TIMEOUT" xml:space="preserve"><value>A verificação expirou. Abra uma nova verificação e tente de novo.</value></data>
+  <data name="Backend.UI_BUSY" xml:space="preserve"><value>Outra operação ainda está em andamento. Espere ela terminar e tente de novo.</value></data>
   <data name="Notifications" xml:space="preserve"><value>Notificações</value></data>
   <data name="NotificationsUnreadCount" xml:space="preserve"><value>{0} não lidas</value></data>
   <data name="NotificationsFilterAll" xml:space="preserve"><value>Todas</value></data>
@@ -253,4 +260,9 @@
   <data name="SignInRequiredFields" xml:space="preserve"><value>Informe seu usuário e senha do Proton.</value></data>
   <data name="Backend.VERIFICATION_REJECTED" xml:space="preserve"><value>O endereço de verificação foi recusado.</value></data>
   <data name="ExitGuardUncertainTunnel" xml:space="preserve"><value>O serviço nativo parou ou não respondeu, e um túnel pode continuar ativo. O Brisa não consegue confirmar uma desconexão segura. Verifique o túnel antes de conectar de novo. Sair do Brisa mesmo assim?</value></data>
+  <data name="ExitGuardInstallerUnknown" xml:space="preserve"><value>O status da instalação do WireSock é desconhecido e uma janela do instalador do WireSock pode ainda estar aberta. O Discord foi fechado. Sair do Brisa mesmo assim? Confira o túnel antes de reconectar.</value></data>
+  <data name="ExitGuardOwnershipUnverified" xml:space="preserve"><value>Não foi possível verificar o dono do túnel. O aplicativo fica aberto.</value></data>
+  <data name="ExitGuardMixedTunnel" xml:space="preserve"><value>O túnel do Brisa continua ativo junto com outro túnel do WireSock. Feche o outro túnel e tente sair de novo. O Brisa fica aberto.</value></data>
+  <data name="ExitGuardStopFailed" xml:space="preserve"><value>Não foi possível parar o túnel nativo com segurança. O aplicativo fica aberto.</value></data>
+  <data name="ExitGuardDisconnectUnconfirmed" xml:space="preserve"><value>Não foi possível confirmar a desconexão. O aplicativo fica aberto.</value></data>
 </root>
