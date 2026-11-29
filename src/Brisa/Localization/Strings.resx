@@ -252,4 +252,5 @@
   <data name="NotificationsOpenLink" xml:space="preserve"><value>Open link</value></data>
   <data name="SignInRequiredFields" xml:space="preserve"><value>Enter your Proton username and password.</value></data>
   <data name="Backend.VERIFICATION_REJECTED" xml:space="preserve"><value>The verification address was rejected.</value></data>
+  <data name="ExitGuardUncertainTunnel" xml:space="preserve"><value>The native service stopped or did not answer, and a tunnel may still be active. Brisa cannot confirm a safe disconnect. Check the tunnel before reconnecting. Exit Brisa anyway?</value></data>
 </root>

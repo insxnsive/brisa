@@ -252,4 +252,5 @@
   <data name="NotificationsOpenLink" xml:space="preserve"><value>Abrir link</value></data>
   <data name="SignInRequiredFields" xml:space="preserve"><value>Informe seu usuário e senha do Proton.</value></data>
   <data name="Backend.VERIFICATION_REJECTED" xml:space="preserve"><value>O endereço de verificação foi recusado.</value></data>
+  <data name="ExitGuardUncertainTunnel" xml:space="preserve"><value>O serviço nativo parou ou não respondeu, e um túnel pode continuar ativo. O Brisa não consegue confirmar uma desconexão segura. Verifique o túnel antes de conectar de novo. Sair do Brisa mesmo assim?</value></data>
 </root>

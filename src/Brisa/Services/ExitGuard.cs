@@ -37,13 +37,16 @@ public static class ExitGuard
         }
         catch (BackendUnavailableException) when (nativeOperationMayBeActive)
         {
-            return new ExitDecision(false, Brisa.Localization.LocalizationManager.Current["ServiceStoppedUnsafe"]);
+            return new ExitDecision(false, Brisa.Localization.LocalizationManager.Current["ExitGuardUncertainTunnel"]);
         }
-        catch (TimeoutException) when (nativeOperationMayBeActive)
+        catch (TimeoutException)
         {
-            // A dead or unresponsive backend cannot prove the tunnel is stopped. The user
-            // decides whether to leave; the update apply stays blocked either way.
-            return new ExitDecision(false, Brisa.Localization.LocalizationManager.Current["ServiceStoppedUnsafe"]);
+            // The initial cancel wait and the snapshots share this path. With no native
+            // operation that could still be running, a timeout must not trap the user: exit
+            // is allowed, without authorizing an update. Otherwise the user decides.
+            return nativeOperationMayBeActive
+                ? new ExitDecision(false, Brisa.Localization.LocalizationManager.Current["ExitGuardUncertainTunnel"])
+                : new ExitDecision(false);
         }
         // Supervision of the vendor installer was lost, which forces every snapshot to be
         // unreliable. That must not become a one-way door: the raw inspection is still valid,
