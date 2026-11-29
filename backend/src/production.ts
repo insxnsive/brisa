@@ -51,21 +51,29 @@ function dataBase(): string {
   return base;
 }
 
-function safeDataDir(base: string, storageExecutable: string): string {
+function safeDataDir(base: string): string {
   return prepareNativeDataStoreSync(base, {
     probeLegacyTunnel: (oldConfigPath: string) => inspectWireSock(oldConfigPath),
-    storageRunner: createStorageExecutableRunner(storageExecutable),
+    storageRunner: request => createStorageExecutableRunner(packagedStorageExecutable())(request),
   });
 }
 
-function storageExecutablePath(resourceDir: string): string {
-  try {
-    const executable = path.join(path.dirname(resourceDir), "Brisa.exe");
-    if (!existingRegularFile(executable)) throw new Error("missing");
-    return executable;
-  } catch {
-    throw new Error("Brisa private data migration failed safely.");
+function packagedStorageExecutable(): string {
+  const runtimeDir = path.dirname(process.execPath);
+  if (path.basename(runtimeDir).toLowerCase() !== "runtime") throw new Error("The packaged storage helper is unavailable.");
+  const root = path.dirname(runtimeDir);
+  for (let ancestor = root; ancestor !== path.dirname(ancestor); ancestor = path.dirname(ancestor)) {
+    if (fs.lstatSync(ancestor).isSymbolicLink()) throw new Error("The packaged storage helper is unavailable.");
   }
+  const script = path.resolve(process.argv[1] || "");
+  const expectedScript = path.join(root, "backend", "backend.cjs");
+  if (script.toLowerCase() !== expectedScript.toLowerCase()) throw new Error("The packaged storage helper is unavailable.");
+  const executable = path.join(root, "Brisa.exe");
+  for (const target of [executable, path.join(root, "Brisa.dll"), expectedScript]) {
+    const stat = fs.lstatSync(target);
+    if (stat.isSymbolicLink() || !stat.isFile() || stat.size <= 0) throw new Error("The packaged storage helper is unavailable.");
+  }
+  return executable;
 }
 
 function safeResourceDir(): string {
@@ -103,7 +111,7 @@ export function createProductionBackend() {
   catch (error) { throw dataDirectoryFailure(error); }
   const resourceDir = safeResourceDir();
   let dataDir: string;
-  try { dataDir = safeDataDir(base, storageExecutablePath(resourceDir)); }
+  try { dataDir = safeDataDir(base); }
   catch (error) { throw dataDirectoryFailure(error); }
   Object.defineProperty(process, "resourcesPath", { value: resourceDir, configurable: true });
   const helperPath = path.join(resourceDir, "extra", "proton-confgen", "proton-confgen.exe");

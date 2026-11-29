@@ -1,4 +1,5 @@
 import { execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 
@@ -20,13 +21,13 @@ export function createStorageExecutableRunner(executable) {
   }
   return request => {
     let failure;
+    let output = '';
     try {
-      execFileSync(executable, [
+      output = execFileSync(executable, [
         '--storage-run',
         request.base,
-        request.allowed ? '1' : '0',
-        String(request.failAfter),
-        String(request.failAfterDelete),
+        request.allowConfig ? '1' : '0',
+        request.configHash || '-',
       ], {
         encoding: 'utf8',
         timeout: 30_000,
@@ -35,6 +36,9 @@ export function createStorageExecutableRunner(executable) {
       });
     } catch (cause) {
       failure = cause;
+    }
+    if (!failure && output.trim() !== 'BRISA_STORAGE_OK') {
+      failure = Object.assign(new Error(storageFailure), { storageStatus: 1 });
     }
     if (!failure) return;
     const status = typeof failure.status === 'number' ? failure.status : 1;
@@ -78,15 +82,22 @@ export function prepareNativeDataStoreSync(base, { probeLegacyTunnel, storageRun
   const legacy = exactLegacyNames(hostBase);
   if (!legacy.length && verifiedByHost(hostBase)) return path.join(hostBase, 'native-data');
   let allowed = legacy.length > 0;
+  let allowConfig = false;
+  let configHash = null;
   if (legacy.includes('native-wiresock.conf')) {
     if (typeof probeLegacyTunnel !== 'function') throw new Error('WireSock migration inspection is unavailable.');
-    const status = probeLegacyTunnel(path.join(hostBase, 'native-wiresock.conf'));
+    const configPath = path.join(hostBase, 'native-wiresock.conf');
+    const status = probeLegacyTunnel(configPath);
     if (!status || status.reliable !== true || status.active !== false)
       throw new Error('WireSock migration was deferred because a tunnel may be active.');
+    const configStat = fs.lstatSync(configPath);
+    if (configStat.isSymbolicLink() || !configStat.isFile()) throw new Error(notPrivate);
+    allowConfig = true;
+    configHash = createHash('sha256').update(fs.readFileSync(configPath)).digest('hex');
   }
   if (typeof storageRunner !== 'function') throw new Error(error);
   try {
-    storageRunner({ base: hostBase, allowed, failAfter: fixtureFailAfterPublish, failAfterDelete: fixtureFailAfterDelete });
+    storageRunner({ base: hostBase, allowed, allowConfig, configHash, failAfter: fixtureFailAfterPublish, failAfterDelete: fixtureFailAfterDelete });
   } catch (cause) {
     if (cause?.storageStatus === 2) throw new Error('Brisa private data migration conflict.', { cause });
     if (cause?.storageStatus === 3) throw new Error(notPrivate, { cause });

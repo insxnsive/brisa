@@ -250,6 +250,35 @@ test('legacy files without the tunnel config do not require a WireSock probe', w
   assert.equal(fs.existsSync(path.join(base, 'state.json')), false);
 }));
 
+test('a config appearing after a state-only scan is refused', windows, () => fixture(base => {
+  fs.writeFileSync(path.join(base, 'state.json'), 'legacy state');
+  const runner = request => {
+    assert.equal(request.allowConfig, false);
+    fs.writeFileSync(path.join(base, 'native-wiresock.conf'), 'late config');
+    return runPowerShellStorage(request);
+  };
+  assert.throws(() => prepareStore(base, { storageRunner: runner }), /migration failed safely/i);
+  assert.equal(fs.readFileSync(path.join(base, 'state.json'), 'utf8'), 'legacy state');
+  assert.equal(fs.readFileSync(path.join(base, 'native-wiresock.conf'), 'utf8'), 'late config');
+}));
+
+test('a config changed after inspection is refused', windows, () => fixture(base => {
+  const config = path.join(base, 'native-wiresock.conf');
+  fs.writeFileSync(config, 'inspected config');
+  fs.writeFileSync(path.join(base, 'state.json'), 'legacy state');
+  const runner = request => {
+    assert.equal(request.allowConfig, true);
+    fs.writeFileSync(config, 'changed config');
+    return runPowerShellStorage(request);
+  };
+  assert.throws(() => prepareStore(base, {
+    storageRunner: runner,
+    probeLegacyTunnel: () => ({ reliable: true, active: false }),
+  }), /migration failed safely/i);
+  assert.equal(fs.readFileSync(config, 'utf8'), 'changed config');
+  assert.equal(fs.readFileSync(path.join(base, 'state.json'), 'utf8'), 'legacy state');
+}));
+
 test('active and unknown WireSock state refuse migration without changing legacy bytes', windows, () => {
   for (const status of [{ reliable: true, active: true }, { reliable: false, active: false }]) fixture(base => {
     const original = Buffer.from([7, 0, 255]);

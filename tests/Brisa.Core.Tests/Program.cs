@@ -36,6 +36,8 @@ var tests = new (string Name, Action Run)[]
     {
         var exe = Path.Combine(AppContext.BaseDirectory, "Brisa.exe");
         Assert(File.Exists(exe));
+        Assert(RunStorage("relative", "0", "-") == 1);
+        Assert(RunStorage("C:\\fixture\\Brisa", "1", "bad") == 1);
         var root = Path.Combine(Path.GetTempPath(), "brisa-storage-cli-" + Guid.NewGuid().ToString("N") + "-\u00e7\u00e3o-\u6e2c\u8a66");
         var store = Path.Combine(root, "Brisa");
         Directory.CreateDirectory(store);
@@ -43,25 +45,46 @@ var tests = new (string Name, Action Run)[]
         {
             var legacy = new byte[] { 0, 255, 17, 10 };
             File.WriteAllBytes(Path.Combine(store, "state.json"), legacy);
-            Assert(RunStorage(store, 0) == 0);
+            Assert(RunStorage(store, "0", "-") == 0);
             Assert(File.ReadAllBytes(Path.Combine(store, "native-data", "state.json")).SequenceEqual(legacy));
             Assert(!File.Exists(Path.Combine(store, "state.json")));
 
             // The private destination already exists; a changed legacy source is a conflict.
             File.WriteAllText(Path.Combine(store, "state.json"), "different");
-            Assert(RunStorage(store, 0) == 2);
+            Assert(RunStorage(store, "0", "-") == 2);
+
+            var configStore = Path.Combine(root, "Config");
+            Directory.CreateDirectory(configStore);
+            var config = Path.Combine(configStore, "native-wiresock.conf");
+            File.WriteAllText(config, "inspected config");
+            var hash = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(File.ReadAllBytes(config)));
+            Assert(RunStorage(configStore, "1", hash) == 0);
+            Assert(File.ReadAllText(Path.Combine(configStore, "native-data", "native-wiresock.conf")) == "inspected config");
+
+            var changedStore = Path.Combine(root, "Changed");
+            Directory.CreateDirectory(changedStore);
+            var changed = Path.Combine(changedStore, "native-wiresock.conf");
+            File.WriteAllText(changed, "before");
+            var oldHash = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(File.ReadAllBytes(changed)));
+            File.WriteAllText(changed, "after");
+            Assert(RunStorage(changedStore, "1", oldHash) == 1);
+            Assert(File.ReadAllText(changed) == "after");
         }
         finally { Directory.Delete(root, true); }
 
-        int RunStorage(string target, int failAfter)
+        int RunStorage(string target, string allow, string hash)
         {
             using var process = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(exe)
             {
                 UseShellExecute = false,
                 CreateNoWindow = true,
-                ArgumentList = { "--storage-run", target, "1", failAfter.ToString(System.Globalization.CultureInfo.InvariantCulture), "0" },
+                ArgumentList = { "--storage-run", target, allow, hash },
             });
-            process!.WaitForExit();
+            if (!process!.WaitForExit(30_000))
+            {
+                try { process.Kill(true); } catch { }
+                Assert(false);
+            }
             return process.ExitCode;
         }
     }),
