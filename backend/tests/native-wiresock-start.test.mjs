@@ -28,6 +28,9 @@ test("production wires scoped Discord restart, route proof and post-start settli
   assert.match(production, /discordRunning:/);
   assert.match(production, /verifyRoute:/);
   assert.match(production, /discordAllowedApps\(apps\)/);
+  // The elevated child writes through an app-owned root outside native data.
+  assert.match(production, /const logRoot = path\.join\(path\.dirname\(dataDir\), "logs", "wiresock"\)/);
+  assert.match(production, /\{ \.\.\.options, logRoot, onEvent, onLease \}/);
   // Settling moved into native start so the timer overlaps ownership inspection.
   assert.doesNotMatch(production, /await delay\(2_000/);
   assert.match(source, /settled = delay\(2_000/);
