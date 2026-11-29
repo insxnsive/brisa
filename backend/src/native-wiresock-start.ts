@@ -72,7 +72,7 @@ function cleanupStaleLogDirs(root: string): void {
   try { entries = fs.readdirSync(root, { withFileTypes: true }); }
   catch { return; }
   let inspected = 0;
-  let removed = 0;
+  let attempted = 0;
   for (const entry of entries) {
     if (++inspected > LOG_SWEEP_ENTRY_LIMIT) break;
     if (!entry.isDirectory() || !entry.name.startsWith(LOG_DIR_PREFIX)) continue;
@@ -86,27 +86,29 @@ function cleanupStaleLogDirs(root: string): void {
       const marker = path.join(dir, LOG_MARKER);
       const markerStat = fs.lstatSync(marker);
       if (markerStat.isSymbolicLink() || !markerStat.isFile()) continue;
-      if (++removed > LOG_SWEEP_MATCH_LIMIT) break;
-      fs.rmSync(dir, { recursive: true, force: true });
+      if (++attempted > LOG_SWEEP_MATCH_LIMIT) break;
+      cleanupLogDir(dir, path.join(dir, "stdout.log"), path.join(dir, "stderr.log"));
     } catch {}
   }
 }
 
-function cleanupLogDir(logDir: string, stdoutPath: string, stderrPath: string): void {
+function cleanupLogDir(logDir: string, stdoutPath: string, stderrPath: string): boolean {
   let held = false;
   for (const file of [stdoutPath, stderrPath]) {
     try { fs.rmSync(file, { force: true }); }
     catch { held = true; }
   }
-  if (held) return;
+  if (held) return false;
   const marker = path.join(logDir, LOG_MARKER);
   try {
     fs.rmSync(marker, { force: true });
     fs.rmdirSync(logDir);
+    return true;
   } catch {
     // The child can still hold the directory after its log names were removed.
     // Put the marker back so a later sweep can finish the cleanup.
     try { fs.writeFileSync(marker, "brisa-wiresock-log\n", { encoding: "utf8", mode: 0o600 }); } catch {}
+    return false;
   }
 }
 

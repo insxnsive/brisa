@@ -230,7 +230,7 @@ test("stale WireSock log directories are swept and new ones get a private ACL", 
     mkdtempSync: prefix => `${prefix}new`,
     writeFileSync: (target, value) => written.push([target, value]),
     chmodSync() {},
-    rmdirSync() {},
+    rmdirSync: target => removed.push(target),
   };
   const helper = helperFactory(
     fsFake,
@@ -241,7 +241,8 @@ test("stale WireSock log directories are swept and new ones get a private ACL", 
   );
 
   helper.cleanupStaleLogDirs(String.raw`C:\app\logs\wiresock`);
-  assert.deepEqual(removed, [String.raw`C:\app\logs\wiresock\brisa-wiresock-old`]);
+  assert.equal(removed.includes(String.raw`C:\app\logs\wiresock\brisa-wiresock-old`), true);
+  removed.length = 0;
 
   const dir = helper.createPrivateLogDir(String.raw`C:\app`, String.raw`C:\app\logs\wiresock`);
   assert.equal(dir, String.raw`C:\app\logs\wiresock\brisa-wiresock-new`);
@@ -272,10 +273,43 @@ test("unmarked matching names do not consume the stale cleanup budget", () => {
       return { isSymbolicLink: () => false, isDirectory: () => true, isFile: () => true, mtimeMs: 0 };
     },
     rmSync: target => removed.push(target),
+    rmdirSync: target => removed.push(target),
   };
   const helper = helperFactory(fsFake, path.win32, () => {}, () => {}, () => {});
   helper.cleanupStaleLogDirs(String.raw`C:\app\logs\wiresock`);
-  assert.deepEqual(removed, [String.raw`C:\app\logs\wiresock\brisa-wiresock-stale`]);
+  assert.equal(removed.includes(String.raw`C:\app\logs\wiresock\brisa-wiresock-stale`), true);
+});
+
+test("the age-based sweep keeps the marker while a log is held and removes it after release", () => {
+  const helperText = source.slice(source.indexOf("const LOG_DIR_PREFIX"), source.indexOf("function runPowerShell"));
+  const helperFactory = new Function("fs", "path", "secureNewPrivateDirectorySync", "assertPrivateDirectoryChainSync", "assertPrivateDataTreeSync",
+    `${transformSync(helperText, { loader: "ts", format: "esm" }).code}\nreturn { cleanupStaleLogDirs, LOG_MARKER };`);
+  const dir = String.raw`C:\app\logs\wiresock\brisa-wiresock-held`;
+  const state = { held: true, marker: true, dir: true };
+  const fsFake = {
+    readdirSync: () => state.dir ? [{ name: "brisa-wiresock-held", isDirectory: () => true }] : [],
+    lstatSync: target => {
+      if (target.endsWith(".brisa-wiresock-log")) {
+        if (!state.marker) throw new Error("missing marker");
+        return { isSymbolicLink: () => false, isFile: () => true, isDirectory: () => false, mtimeMs: 0 };
+      }
+      return { isSymbolicLink: () => false, isFile: () => false, isDirectory: () => true, mtimeMs: 0 };
+    },
+    rmSync: target => {
+      if (target.endsWith("stdout.log") && state.held) throw new Error("held with delete sharing disabled");
+      if (target.endsWith(".brisa-wiresock-log")) state.marker = false;
+    },
+    rmdirSync: () => { state.dir = false; },
+    writeFileSync: () => { state.marker = true; },
+  };
+  const helper = helperFactory(fsFake, path.win32, () => {}, () => {}, () => {});
+
+  helper.cleanupStaleLogDirs(String.raw`C:\app\logs\wiresock`);
+  assert.deepEqual({ marker: state.marker, dir: state.dir }, { marker: true, dir: true }, "held log keeps the marker and directory");
+
+  state.held = false;
+  helper.cleanupStaleLogDirs(String.raw`C:\app\logs\wiresock`);
+  assert.deepEqual({ marker: state.marker, dir: state.dir }, { marker: false, dir: false }, "next sweep after release removes the directory");
 });
 
 test("cleanup removes a marker-only directory but keeps the marker while a log is held", () => {
