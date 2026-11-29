@@ -22,6 +22,10 @@ public partial class App : System.Windows.Application
     [STAThread]
     private static void Main(string[] args)
     {
+        // Headless storage transaction used by the Node backend. The same compiled
+        // source also runs in-process for the host startup check.
+        if (args.Length > 0 && args[0].Equals(BrisaStorageTransaction.StorageRunFlag, StringComparison.OrdinalIgnoreCase))
+            Environment.Exit(BrisaStorageTransaction.RunCommand(args));
         // The elevated helper that creates or removes the sign-in task. It runs before anything else:
         // no mutex, no window, no backend, and it exits with its own code.
         if (args.Length > 0 && args[0].Equals(StartupTaskHelper.Flag, StringComparison.OrdinalIgnoreCase))

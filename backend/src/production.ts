@@ -26,7 +26,7 @@ import {
 import { createBackend } from "./backend.mjs";
 import { createDiagnostics } from "./diagnostics.mjs";
 import { startNativeWireSock } from "./native-wiresock-start.ts";
-import { prepareNativeDataStoreSync } from "./native-data-store.mjs";
+import { prepareNativeDataStoreSync, createStorageExecutableRunner } from "./native-data-store.mjs";
 import { dataDirectoryFailure } from "./startup-error.mjs";
 
 const MAX_CONFIG_BYTES = 512 * 1024;
@@ -43,12 +43,29 @@ function within(root: string, target: string): boolean {
   return relative === "" || (!path.isAbsolute(relative) && relative !== ".." && !relative.startsWith(`..${path.sep}`));
 }
 
-function safeDataDir(): string {
+function dataBase(): string {
   if (process.platform !== "win32") throw new Error("Brisa private data requires Windows NTFS ACLs.");
   const configured = process.env.BRISA_DATA_DIR;
   const base = configured || (process.env.LOCALAPPDATA && path.join(process.env.LOCALAPPDATA, "Brisa"));
   if (!base || !path.isAbsolute(base)) throw new Error("BRISA_DATA_DIR must be an absolute path.");
-  return prepareNativeDataStoreSync(base, { probeLegacyTunnel: (oldConfigPath: string) => inspectWireSock(oldConfigPath) });
+  return base;
+}
+
+function safeDataDir(base: string, storageExecutable: string): string {
+  return prepareNativeDataStoreSync(base, {
+    probeLegacyTunnel: (oldConfigPath: string) => inspectWireSock(oldConfigPath),
+    storageRunner: createStorageExecutableRunner(storageExecutable),
+  });
+}
+
+function storageExecutablePath(resourceDir: string): string {
+  try {
+    const executable = path.join(path.dirname(resourceDir), "Brisa.exe");
+    if (!existingRegularFile(executable)) throw new Error("missing");
+    return executable;
+  } catch {
+    throw new Error("Brisa private data migration failed safely.");
+  }
 }
 
 function safeResourceDir(): string {
@@ -81,10 +98,13 @@ function discordExecutables(): string[] {
 }
 
 export function createProductionBackend() {
-  let dataDir: string;
-  try { dataDir = safeDataDir(); }
+  let base: string;
+  try { base = dataBase(); }
   catch (error) { throw dataDirectoryFailure(error); }
   const resourceDir = safeResourceDir();
+  let dataDir: string;
+  try { dataDir = safeDataDir(base, storageExecutablePath(resourceDir)); }
+  catch (error) { throw dataDirectoryFailure(error); }
   Object.defineProperty(process, "resourcesPath", { value: resourceDir, configurable: true });
   const helperPath = path.join(resourceDir, "extra", "proton-confgen", "proton-confgen.exe");
   const paths = {

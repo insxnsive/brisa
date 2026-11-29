@@ -5,13 +5,15 @@ import { syncBuiltinESMExports } from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
-import { prepareNativeDataStoreSync } from '../src/native-data-store.mjs';
+import { prepareNativeDataStoreSync as prepareStore } from '../src/native-data-store.mjs';
 import { helperSource } from '../src/native-storage-transaction.mjs';
 import { assertPrivateDataTreeSync } from '../src/private-data.mjs';
+import { runPowerShellStorage } from './storage-runner.mjs';
 
 const windows = { skip: process.platform !== 'win32' };
 const scratch = process.env.TMPDIR || os.tmpdir();
 const managed = ['state.json', 'proton-session.json', 'native-wiresock.conf', 'imported.conf', 'wireguard.conf'];
+const prepareNativeDataStoreSync = (base, options = {}) => prepareStore(base, { storageRunner: runPowerShellStorage, ...options });
 function fixture(run) {
   const root = fs.mkdtempSync(path.join(scratch, 'brisa-store-'));
   const base = path.join(root, 'Brisa');
@@ -51,30 +53,40 @@ for (const name of ['Joao', 'Jo\u00e3o']) test(`private store preserves paths un
   assert.equal(fs.existsSync(path.join(base, 'state.json')), false);
 }));
 
-test('non-ASCII TEMP and TMP still compile the storage helper', windows, () => {
-  const root = fs.mkdtempSync(path.join(scratch, 'brisa-unicode-temp-'));
-  const temp = path.join(root, 'temp-a\u00e7\u00e3o-\u6e2c\u8a66');
+test('the configured storage runner does not depend on TEMP or TMP', windows, () => {
+  const root = fs.mkdtempSync(path.join(scratch, 'brisa-storage-env-'));
+  const asciiTemp = fs.mkdtempSync(path.join(scratch, 'brisa-ascii-temp-'));
+  const unicodeTemp = path.join(root, 'temp-a\u00e7\u00e3o-\u6e2c\u8a66');
   const base = path.join(root, 'Brisa');
-  fs.mkdirSync(temp, { recursive: true });
-  fs.mkdirSync(base);
+  const mixedBase = path.join(root, 'Mixed');
+  const missingBase = path.join(root, 'Missing');
+  for (const folder of [unicodeTemp, base, mixedBase, missingBase]) fs.mkdirSync(folder, { recursive: true });
   const previous = { TEMP: process.env.TEMP, TMP: process.env.TMP };
-  process.env.TEMP = temp;
-  process.env.TMP = temp;
+  const calls = [];
+  const runner = request => calls.push(request);
   try {
-    const dir = prepareNativeDataStoreSync(base);
-    assert.equal(dir, path.join(base, 'native-data'));
-    assert.doesNotThrow(() => assertPrivateDataTreeSync(dir));
-    assert.equal(prepareNativeDataStoreSync(base), dir, 'restart must reuse the private store');
+    process.env.TEMP = asciiTemp;
+    process.env.TMP = unicodeTemp;
+    assert.equal(prepareStore(base, { storageRunner: runner }), path.join(base, 'native-data'));
+    assert.equal(prepareStore(mixedBase, { storageRunner: runner }), path.join(mixedBase, 'native-data'));
+    assert.equal(process.env.TEMP, asciiTemp, 'ASCII TEMP stays as configured');
+    assert.equal(process.env.TMP, unicodeTemp, 'Unicode TMP stays as configured');
 
-    const mixedBase = path.join(root, 'Mixed');
-    fs.mkdirSync(mixedBase);
-    process.env.TEMP = os.tmpdir();
-    process.env.TMP = temp;
-    assert.equal(prepareNativeDataStoreSync(mixedBase), path.join(mixedBase, 'native-data'), 'mixed ASCII TEMP and Unicode TMP');
+    delete process.env.TEMP;
+    delete process.env.TMP;
+    assert.equal(prepareStore(missingBase, { storageRunner: runner }), path.join(missingBase, 'native-data'));
+    assert.equal(Object.hasOwn(process.env, 'TEMP'), false, 'missing TEMP stays missing');
+    assert.equal(Object.hasOwn(process.env, 'TMP'), false, 'missing TMP stays missing');
+
+    assert.equal(calls.length, 3);
+    assert.equal(calls[0].base, path.resolve(base));
+    assert.equal(calls[1].base, path.resolve(mixedBase));
+    assert.equal(calls[2].base, path.resolve(missingBase));
   } finally {
     if (previous.TEMP === undefined) delete process.env.TEMP; else process.env.TEMP = previous.TEMP;
     if (previous.TMP === undefined) delete process.env.TMP; else process.env.TMP = previous.TMP;
     fs.rmSync(root, { recursive: true, force: true });
+    fs.rmSync(asciiTemp, { recursive: true, force: true });
   }
 });
 
@@ -227,6 +239,16 @@ test('held directory and legacy file handles exclude replacement and writes', wi
     fs.rmSync(root, { recursive: true, force: true });
   }
 });
+
+test('legacy files without the tunnel config do not require a WireSock probe', windows, () => fixture(base => {
+  fs.writeFileSync(path.join(base, 'state.json'), 'legacy state');
+  const dir = prepareNativeDataStoreSync(base, {
+    probeLegacyTunnel: () => { throw new Error('the tunnel config is absent; no probe is allowed'); },
+    storageRunner: runPowerShellStorage,
+  });
+  assert.equal(fs.readFileSync(path.join(dir, 'state.json'), 'utf8'), 'legacy state');
+  assert.equal(fs.existsSync(path.join(base, 'state.json')), false);
+}));
 
 test('active and unknown WireSock state refuse migration without changing legacy bytes', windows, () => {
   for (const status of [{ reliable: true, active: true }, { reliable: false, active: false }]) fixture(base => {

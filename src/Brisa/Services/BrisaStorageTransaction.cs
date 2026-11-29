@@ -11,6 +11,7 @@ using Microsoft.Win32.SafeHandles;
 
 public static class BrisaStorageTransaction
 {
+    public const string StorageRunFlag = "--storage-run";
     static readonly string[] Names = { "state.json", "proton-session.json", "native-wiresock.conf", "imported.conf", "wireguard.conf" };
     const uint Read = 0x80000000, Write = 0x40000000, Delete = 0x00010000, ShareRead = 1, ShareWrite = 2;
     const uint OpenExisting = 3, BackupSemantics = 0x02000000, OpenReparsePoint = 0x00200000;
@@ -147,6 +148,27 @@ public static class BrisaStorageTransaction
                     System.Threading.Thread.Sleep(20);
             }
         } finally { DisposeAll(dirs); }
+    }
+
+    public static int RunCommand(string[] args) {
+        if (args == null || args.Length != 5 || !String.Equals(args[0], StorageRunFlag, StringComparison.OrdinalIgnoreCase)) return 1;
+        if (!Path.IsPathRooted(args[1])) return 1;
+        if (args[2] != "0" && args[2] != "1") return 1;
+        int failAfter;
+        int failAfterDelete;
+        if (!Int32.TryParse(args[3], System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out failAfter) || failAfter < 0) return 1;
+        if (!Int32.TryParse(args[4], System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out failAfterDelete) || failAfterDelete < 0) return 1;
+        try {
+            Run(args[1], args[2] == "1", failAfter, failAfterDelete);
+            return 0;
+        } catch (IOException ex) {
+            if (ex.Message == "Brisa private data migration conflict.") return 2;
+            if (ex.Message == "Foreign storage owner." || ex.Message == "Unprotected storage object." ||
+                ex.Message == "Storage object is not a regular file or directory.") return 3;
+            return 1;
+        } catch {
+            return 1;
+        }
     }
 
     public static string Run(string basePath, bool migrationAllowed, int failAfter, int failAfterDelete) {
