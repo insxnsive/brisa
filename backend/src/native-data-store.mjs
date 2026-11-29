@@ -1,13 +1,59 @@
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { helperSource } from './native-storage-transaction.mjs';
 import { powerShellCommandArgs } from './network/powershell.ts';
+import { secureNewPrivateDirectorySync } from './private-data.mjs';
 
 const names = Object.freeze(['state.json', 'proton-session.json', 'native-wiresock.conf', 'imported.conf', 'wireguard.conf']);
 const error = 'Brisa private data migration failed safely.';
 const notPrivate = 'Brisa data directory is not private.';
 const HOST_VERIFIED = 'BRISA_STORAGE_VERIFIED';
+const ASCII_PATH = /^[\x20-\x7E]+$/;
+
+// Windows PowerShell 5.1 Add-Type writes compiler intermediates through TEMP/TMP.
+// A non-ASCII path is mangled before the compiler runs. Resolve the same folder's
+// ASCII 8.3 alias first; only when that is unavailable create a private compiler
+// folder under the ASCII system temp. The storage base itself is never changed.
+function shortAsciiPath(value) {
+  try {
+    const output = execFileSync(process.env.ComSpec || 'cmd.exe', ['/d', '/c', 'for %I in ("%TEMP%") do @echo %~sI'], {
+      env: { ...process.env, TEMP: value, TMP: value },
+      encoding: 'utf8',
+      timeout: 5_000,
+      windowsHide: true,
+      stdio: ['ignore', 'pipe', 'ignore'],
+    }).trim();
+    const candidate = output.split(/\r?\n/).filter(Boolean).pop() || '';
+    return ASCII_PATH.test(candidate) && fs.existsSync(candidate) ? candidate : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function compilerTemp() {
+  const values = [process.env.TEMP, process.env.TMP].filter(value => typeof value === 'string' && value.length > 0);
+  if (values.length > 0 && values.every(value => ASCII_PATH.test(value))) return { path: values[0], cleanup: false };
+  const current = values.find(value => !ASCII_PATH.test(value)) || values[0] || os.tmpdir();
+  if (ASCII_PATH.test(current)) return { path: current, cleanup: false };
+  const short = shortAsciiPath(current);
+  if (short) return { path: short, cleanup: false };
+  const root = path.join(process.env.SystemRoot || 'C:\\Windows', 'Temp');
+  if (ASCII_PATH.test(root)) {
+    let dir;
+    try {
+      dir = fs.mkdtempSync(path.join(root, 'brisa-compiler-'));
+      secureNewPrivateDirectorySync(dir);
+      return { path: dir, cleanup: true };
+    } catch {
+      if (dir) {
+        try { fs.rmSync(dir, { recursive: true, force: true }); } catch {}
+      }
+    }
+  }
+  return { path: current, cleanup: false };
+}
 // The storage helper's own refusals of a foreign owner, a missing DACL or a reparse point. The
 // helper checks the base while holding every ancestor open (LockAncestors), which is what the
 // separate ACL read used to check first, so these keep the same startup error.
@@ -69,11 +115,18 @@ export function prepareNativeDataStoreSync(base, { probeLegacyTunnel, fixtureFai
     allowed = true;
   }
   try {
-    execFileSync('powershell.exe', powerShellCommandArgs(script), {
-      input: JSON.stringify({ base: hostBase, allowed, failAfter: fixtureFailAfterPublish, failAfterDelete: fixtureFailAfterDelete, source: helperSource }), encoding: 'utf8', timeout: 30000,
-      windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'],
-      env: Object.fromEntries(Object.entries(process.env).filter(([key]) => key.toUpperCase() !== 'PSMODULEPATH')),
-    });
+    const temp = compilerTemp();
+    try {
+      execFileSync('powershell.exe', powerShellCommandArgs(script), {
+        input: JSON.stringify({ base: hostBase, allowed, failAfter: fixtureFailAfterPublish, failAfterDelete: fixtureFailAfterDelete, source: helperSource }), encoding: 'utf8', timeout: 30000,
+        windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'],
+        env: { ...Object.fromEntries(Object.entries(process.env).filter(([key]) => key.toUpperCase() !== 'PSMODULEPATH')), TEMP: temp.path, TMP: temp.path },
+      });
+    } finally {
+      if (temp.cleanup) {
+        try { fs.rmSync(temp.path, { recursive: true, force: true }); } catch {}
+      }
+    }
   } catch (cause) {
     const detail = String(cause?.stderr || '');
     if (detail.includes('migration conflict')) throw new Error('Brisa private data migration conflict.', { cause });

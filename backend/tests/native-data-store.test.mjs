@@ -51,6 +51,33 @@ for (const name of ['Joao', 'Jo\u00e3o']) test(`private store preserves paths un
   assert.equal(fs.existsSync(path.join(base, 'state.json')), false);
 }));
 
+test('non-ASCII TEMP and TMP still compile the storage helper', windows, () => {
+  const root = fs.mkdtempSync(path.join(scratch, 'brisa-unicode-temp-'));
+  const temp = path.join(root, 'temp-a\u00e7\u00e3o-\u6e2c\u8a66');
+  const base = path.join(root, 'Brisa');
+  fs.mkdirSync(temp, { recursive: true });
+  fs.mkdirSync(base);
+  const previous = { TEMP: process.env.TEMP, TMP: process.env.TMP };
+  process.env.TEMP = temp;
+  process.env.TMP = temp;
+  try {
+    const dir = prepareNativeDataStoreSync(base);
+    assert.equal(dir, path.join(base, 'native-data'));
+    assert.doesNotThrow(() => assertPrivateDataTreeSync(dir));
+    assert.equal(prepareNativeDataStoreSync(base), dir, 'restart must reuse the private store');
+
+    const mixedBase = path.join(root, 'Mixed');
+    fs.mkdirSync(mixedBase);
+    process.env.TEMP = os.tmpdir();
+    process.env.TMP = temp;
+    assert.equal(prepareNativeDataStoreSync(mixedBase), path.join(mixedBase, 'native-data'), 'mixed ASCII TEMP and Unicode TMP');
+  } finally {
+    if (previous.TEMP === undefined) delete process.env.TEMP; else process.env.TEMP = previous.TEMP;
+    if (previous.TMP === undefined) delete process.env.TMP; else process.env.TMP = previous.TMP;
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
 test('fresh broad base creates a private NTFS child without traversing installer payload', windows, () => fixture((base, root) => {
   execFileSync('icacls.exe', [base, '/grant', '*S-1-5-32-545:(OI)(CI)M'], { encoding: 'utf8', windowsHide: true });
   assert.throws(() => assertPrivateDataTreeSync(base), /not private/i);
