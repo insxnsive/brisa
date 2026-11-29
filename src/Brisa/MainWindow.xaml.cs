@@ -1243,6 +1243,8 @@ public partial class MainWindow : Window
         var page = _currentPage;
         var mayBeActive = _nativeOperationMayBeActive || _state.Snapshot?.HasOwnedTunnel == true || _state.Phase == ConnectionPhase.Connecting;
         _lifetime.Cancel();
+        // AccountView has to finish its own cancel before ExitGuard starts one.
+        if (page is AccountView account) await account.CancelPendingAsync();
         var acquired = false;
         try
         {

@@ -13,6 +13,7 @@ public partial class AccountView : UserControl, IAsyncDisposable
     private NativeSnapshot? _snapshot;
     private readonly CancellationTokenSource _lifetime = new();
     private Task _pending = Task.CompletedTask;
+    private CancellationTokenSource? _operationLifetime;
     private Task? _leaveTask;
     private bool _closed;
     private string? _notice;
@@ -83,11 +84,13 @@ public partial class AccountView : UserControl, IAsyncDisposable
     {
         ActionButton.IsEnabled = false;
         UseConfFile.IsEnabled = false;
+        using var operation = CancellationTokenSource.CreateLinkedTokenSource(_lifetime.Token);
+        _operationLifetime = operation;
         try
         {
             CommandResult result;
             if (_snapshot?.SignedIn == true)
-                result = await _main.ExecuteWithVerificationAsync("logout", (_, _) => new { }, _lifetime.Token);
+                result = await _main.ExecuteWithVerificationAsync("logout", (_, _) => new { }, operation.Token);
             else
             {
                 var username = UsernameBox.Text; var password = PasswordInput.Password; var twoFactor = TwoFactorInput.Password;
@@ -98,7 +101,7 @@ public partial class AccountView : UserControl, IAsyncDisposable
                     Render();
                     return;
                 }
-                try { result = await _main.ExecuteWithVerificationAsync("login", (token, method) => new { username = trimmedUser, password, twoFactorCode = string.IsNullOrWhiteSpace(twoFactor) ? null : twoFactor, humanVerificationToken = token, humanVerificationMethod = method }, _lifetime.Token); }
+                try { result = await _main.ExecuteWithVerificationAsync("login", (token, method) => new { username = trimmedUser, password, twoFactorCode = string.IsNullOrWhiteSpace(twoFactor) ? null : twoFactor, humanVerificationToken = token, humanVerificationMethod = method }, operation.Token); }
                 finally { PasswordInput.Clear(); TwoFactorInput.Clear(); password = ""; twoFactor = ""; }
                 if (_closed) return;
                 if (!result.Success && result.Code is "TWO_FACTOR_REQUIRED" or "2FA_REQUIRED")
@@ -123,7 +126,17 @@ public partial class AccountView : UserControl, IAsyncDisposable
         }
         catch (OperationCanceledException) { }
         catch { if (!_closed) MessageBox.Show(_main, LocalizationManager.Current["AccountServiceUnavailable"], LocalizationManager.Current["Account"], MessageBoxButton.OK, MessageBoxImage.Error); }
-        finally { if (!_closed) Render(); }
+        finally
+        {
+            if (ReferenceEquals(_operationLifetime, operation)) _operationLifetime = null;
+            if (!_closed) Render();
+        }
+    }
+    internal async Task CancelPendingAsync()
+    {
+        try { _operationLifetime?.Cancel(); } catch (ObjectDisposedException) { }
+        // Join the account cancel path so the exit guard never starts a second one.
+        await _pending;
     }
     public ValueTask DisposeAsync() => new(_leaveTask ??= LeaveAsync());
     private async Task LeaveAsync()
