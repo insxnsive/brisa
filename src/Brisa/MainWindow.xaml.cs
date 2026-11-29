@@ -807,7 +807,7 @@ public partial class MainWindow : Window
                 var result = await _backend.CommandAsync(command, payloadFactory(token, method), timeout.Token);
                 if (result.Success || result.CaptchaUrl is null) return result;
                 if (!VerificationPolicy.TryParseChallenge(result.CaptchaUrl, out var challenge) || challenge is null)
-                    return result with { Message = LocalizationManager.Current["VerificationRejected"] };
+                    return result with { Code = "VERIFICATION_REJECTED", Message = LocalizationManager.Current["Backend.VERIFICATION_REJECTED"] };
                 VerificationAnswer? answer;
                 try
                 {
@@ -827,7 +827,7 @@ public partial class MainWindow : Window
             }
             return new(false, "VERIFICATION_LIMIT", "Verification could not be completed after two retries.");
         }
-        catch (OperationCanceledException) when (deadlineExpired && ceilingExpired)
+        catch (OperationCanceledException) when (deadlineExpired && ceilingExpired && !_closing)
         {
             // The installer never closed. Do not let this look like an ordinary cancel: say what
             // is on screen and leave the vendor process alone, since the backend waits for it.
@@ -837,17 +837,17 @@ public partial class MainWindow : Window
             try { await _backend.CommandAsync("cancel", new { }, ack.Token); } catch { }
             return new(false, "SDK_INSTALLER_STILL_OPEN", LocalizationManager.Current["SdkInstallerOpen"]);
         }
-        catch (OperationCanceledException) when (deadlineExpired && connectExpired)
+        catch (OperationCanceledException) when (deadlineExpired && presented && !_closing)
+        {
+            await _backend.CancelAsync();
+            return new(false, "VERIFICATION_TIMEOUT", "Verification timed out. Try again.");
+        }
+        catch (OperationCanceledException) when (deadlineExpired && connectExpired && !_closing)
         {
             // The app spent its working budget and gave up. The user did not cancel, so this must
             // not read as a quiet refresh.
             try { await _backend.CancelAsync(); } catch { }
             return new(false, "CONNECT_TIMEOUT", "Connecting took too long and was stopped. Check the connection status, then try again.");
-        }
-        catch (OperationCanceledException) when (deadlineExpired && presented)
-        {
-            await _backend.CancelAsync();
-            return new(false, "VERIFICATION_TIMEOUT", "Verification timed out. Try again.");
         }
         catch (OperationCanceledException) { await _backend.CancelAsync(); throw; }
         finally { watchdog.Cancel(); }
