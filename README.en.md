@@ -3,7 +3,7 @@
 
   <h1>Brisa VPN</h1>
 
-  <p><strong>Discord goes through WireGuard and you now have GoLive again.</strong></p>
+  <p><strong>A WireGuard tunnel just for Discord, while the rest of your PC stays on your normal connection.</strong></p>
 
   <p>
     <a href="https://github.com/insxnsive/brisa/releases"><img src="https://img.shields.io/github/v/release/insxnsive/brisa?style=flat-square" alt="release"></a>
@@ -85,3 +85,5 @@ Bugs and suggestions go to [Issues](https://github.com/insxnsive/brisa/issues). 
 [GPL-3.0-or-later](LICENSE), no warranty. Brisa is a native fork of [GoLiveBypass](https://github.com/bezumiya/GoLiveBypass). The Electron interface and plugin were removed and the original copyright notices kept. The Proton profile helper comes from [hatemosphere/protonvpn-wg-confgen](https://github.com/hatemosphere/protonvpn-wg-confgen).
 
 Brisa is not affiliated with Discord, Proton or WireSock.
+
+Brisa is a split-tunneling tool for Discord traffic. I do not encourage using it to bypass moderation systems or legal and platform restrictions.
