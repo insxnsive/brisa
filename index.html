@@ -4,8 +4,8 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="color-scheme" content="dark">
-<title>Brisa: compartilhar tela no Discord volta a funcionar</title>
-<meta name="description" content="No Brasil, o Go Live, a câmera e o compartilhamento de tela do Discord não funcionam. O Brisa abre um túnel WireGuard até um servidor fora do Brasil e manda só o Discord por ele. O resto do PC continua na conexão normal.">
+<title>Brisa: túnel WireGuard só para o Discord</title>
+<meta name="description" content="O Brisa abre um túnel WireGuard só para o Discord. Navegador, jogos e o resto do PC continuam na conexão normal.">
 <link rel="canonical" href="https://insxnsive.github.io/brisa/">
 <link rel="alternate" hreflang="pt-BR" href="https://insxnsive.github.io/brisa/">
 <link rel="alternate" hreflang="en" href="https://insxnsive.github.io/brisa/en.html">
@@ -15,27 +15,27 @@
 <meta property="og:site_name" content="Brisa">
 <meta property="og:locale" content="pt_BR">
 <meta property="og:locale:alternate" content="en_US">
-<meta property="og:title" content="Brisa: compartilhar tela no Discord volta a funcionar">
-<meta property="og:description" content="O Brisa manda só o Discord por um túnel WireGuard até um servidor fora do Brasil. O resto do PC continua na conexão normal.">
+<meta property="og:title" content="Brisa: túnel WireGuard só para o Discord">
+<meta property="og:description" content="O Brisa abre um túnel WireGuard só para o Discord. O resto do PC continua na conexão normal.">
 <meta property="og:url" content="https://insxnsive.github.io/brisa/">
 <meta property="og:image" content="https://insxnsive.github.io/brisa/assets/og.png">
 <meta property="og:image:secure_url" content="https://insxnsive.github.io/brisa/assets/og.png">
 <meta property="og:image:type" content="image/png">
 <meta property="og:image:width" content="1200">
 <meta property="og:image:height" content="630">
-<meta property="og:image:alt" content="Brisa. Compartilhar tela no Discord volta a funcionar.">
+<meta property="og:image:alt" content="Brisa. Túnel WireGuard só para o Discord.">
 <meta name="twitter:card" content="summary_large_image">
-<meta name="twitter:title" content="Brisa: compartilhar tela no Discord volta a funcionar">
-<meta name="twitter:description" content="O Brisa manda só o Discord por um túnel WireGuard até um servidor fora do Brasil. O resto do PC continua na conexão normal.">
+<meta name="twitter:title" content="Brisa: túnel WireGuard só para o Discord">
+<meta name="twitter:description" content="O Brisa abre um túnel WireGuard só para o Discord. O resto do PC continua na conexão normal.">
 <meta name="twitter:image" content="https://insxnsive.github.io/brisa/assets/og.png">
-<meta name="twitter:image:alt" content="Brisa. Compartilhar tela no Discord volta a funcionar.">
+<meta name="twitter:image:alt" content="Brisa. Túnel WireGuard só para o Discord.">
 <script id="discord:component-embed" type="application/json">
 {
   "component": {
     "type": 17,
     "accent_color": 1332812,
     "components": [
-      { "type": 10, "content": "# [Brisa](https://insxnsive.github.io/brisa/)\nCompartilhar tela no Discord volta a funcionar. Só o Discord passa pelo túnel, o resto do PC fica na conexão normal." },
+      { "type": 10, "content": "# [Brisa](https://insxnsive.github.io/brisa/)\nUm túnel WireGuard só para o Discord. O resto do PC fica na conexão normal." },
       { "type": 12, "items": [ { "media": { "url": "https://insxnsive.github.io/brisa/assets/og.png" }, "description": "Brisa: o Discord sai por um túnel, o resto do PC não." } ] },
       { "type": 1, "components": [
         { "type": 2, "style": 5, "url": "https://github.com/insxnsive/brisa/releases/latest/download/Brisa-win-Setup.exe", "label": "Baixar para Windows" },
@@ -74,8 +74,8 @@
     <div class="wrap">
       <div>
         <span class="tag"><b>Windows</b>App nativo, código aberto</span>
-        <h1 id="hero-title">Volte a compartilhar tela no <em>Discord.</em></h1>
-        <p class="lede">No Brasil, o Go Live, a câmera e o compartilhamento de tela do Discord não funcionam. O Brisa abre um túnel WireGuard até um servidor fora do Brasil e manda só o Discord por ele. O resto do PC segue na conexão normal.</p>
+        <h1 id="hero-title">Só o <em>Discord</em> passa pelo túnel.</h1>
+        <p class="lede">O Brisa abre um túnel WireGuard dedicado ao Discord no Windows. O navegador, os jogos e o resto do PC continuam na conexão normal.</p>
         <div class="actions">
           <a class="btn btn-primary btn-lg" href="https://github.com/insxnsive/brisa/releases/latest/download/Brisa-win-Setup.exe">
             <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v11m0 0-4.5-4.5M12 15l4.5-4.5M5 19h14"/></svg>Baixar para Windows
@@ -114,7 +114,7 @@
             <rect class="tunnel" x="160" y="36" width="196" height="48" rx="24"/>
             <path class="flow" d="M180 60H336"/>
             <text class="t-teal" x="258" y="22" text-anchor="middle">Brisa · WireGuard</text>
-            <text class="t-mono" x="258" y="108" text-anchor="middle">servidor fora do Brasil</text>
+            <text class="t-mono" x="258" y="108" text-anchor="middle">servidor WireGuard</text>
             <text class="t-mono" x="258" y="226" text-anchor="middle">conexão normal, sem túnel</text>
             <circle class="end" cx="538" cy="130" r="7"/>
             <text x="538" y="106" text-anchor="middle">internet</text>
@@ -127,7 +127,7 @@
             <path class="flow" d="M45 74V142"/>
             <text class="t-teal" x="84" y="104">Brisa</text>
             <text class="t-mono" x="84" y="122">WireGuard</text>
-            <text class="t-mono" x="84" y="138">fora do Brasil</text>
+            <text class="t-mono" x="84" y="138">só Discord</text>
             <rect class="node" x="210" y="0" width="90" height="36" rx="8"/>
             <text x="255" y="23" text-anchor="middle">O resto</text>
             <path class="p-other" d="M255 36V180L150 240"/>
@@ -135,10 +135,10 @@
             <path class="p-other" d="M150 240V286"/>
             <circle class="end" cx="150" cy="292" r="6"/>
           </svg>
-          <figcaption class="visually-hidden">Dois caminhos até a internet. O do Discord passa pelo túnel WireGuard do Brisa, até um servidor fora do Brasil. O do navegador, dos jogos e do resto do PC vai direto, sem túnel.</figcaption>
+          <figcaption class="visually-hidden">Dois caminhos até a internet. O tráfego do Discord passa pelo túnel WireGuard do Brisa. O do navegador, dos jogos e do resto do PC vai direto, sem túnel.</figcaption>
         </figure>
         <div class="legend">
-          <div><i class="l-teal"></i><p><b>Discord</b><span>Sai por um túnel WireGuard até um servidor fora do Brasil. Go Live e câmera voltam a funcionar.</span></p></div>
+          <div><i class="l-teal"></i><p><b>Discord</b><span>Sai por um túnel WireGuard separado, sem colocar o resto do sistema na VPN.</span></p></div>
           <div><i class="l-grey"></i><p><b>Navegador, jogos e o resto</b><span>Ficam na sua conexão normal, do jeito que sempre foi.</span></p></div>
         </div>
       </div>
@@ -200,7 +200,7 @@
   <section class="band" id="instalar" aria-labelledby="install-title">
     <div class="wrap">
       <p class="eyebrow">Instalar</p>
-      <h2 id="install-title">Três passos até o Go Live.</h2>
+      <h2 id="install-title">Três passos para conectar.</h2>
       <div class="install">
         <div class="panel">
           <ol class="numbered">
@@ -228,6 +228,7 @@
       <a class="brand" href="./index.html"><img src="./assets/icon.png" alt="" width="26" height="26">Brisa</a>
       <p style="margin-top:16px">Software livre, sem garantia. O Brisa é um fork do <a href="https://github.com/bezumiya/GoLiveBypass">GoLiveBypass</a>, de bezumiya. O gerador de perfis da Proton vem do <a href="https://github.com/hatemosphere/protonvpn-wg-confgen">protonvpn-wg-confgen</a>, de hatemosphere.</p>
       <p>O Brisa não é afiliado ao Discord, à Proton nem à WireSock.</p>
+      <p>O Brisa é uma ferramenta de tunelamento dividido para o Discord. Não incentivo o uso do aplicativo para burlar sistemas de moderação ou contornar restrições legais e de plataforma.</p>
     </div>
     <nav aria-label="Links do projeto">
       <a href="https://github.com/insxnsive/brisa">Código no GitHub</a>

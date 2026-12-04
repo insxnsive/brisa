@@ -4,8 +4,8 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="color-scheme" content="dark">
-<title>Brisa: screen sharing on Discord works again</title>
-<meta name="description" content="In Brazil, Discord Go Live, camera and screen sharing do not work. Brisa opens a WireGuard tunnel to a server outside Brazil and sends only Discord through it. The rest of the PC keeps the normal connection.">
+<title>Brisa: WireGuard tunnel just for Discord</title>
+<meta name="description" content="Brisa opens a WireGuard tunnel only for Discord. Your browser, games and the rest of the PC keep the normal connection.">
 <link rel="canonical" href="https://insxnsive.github.io/brisa/en.html">
 <link rel="alternate" hreflang="pt-BR" href="https://insxnsive.github.io/brisa/">
 <link rel="alternate" hreflang="en" href="https://insxnsive.github.io/brisa/en.html">
@@ -15,27 +15,27 @@
 <meta property="og:site_name" content="Brisa">
 <meta property="og:locale" content="en_US">
 <meta property="og:locale:alternate" content="pt_BR">
-<meta property="og:title" content="Brisa: screen sharing on Discord works again">
-<meta property="og:description" content="Brisa sends only Discord through a WireGuard tunnel to a server outside Brazil. The rest of the PC keeps the normal connection.">
+<meta property="og:title" content="Brisa: WireGuard tunnel just for Discord">
+<meta property="og:description" content="Brisa opens a WireGuard tunnel only for Discord. The rest of the PC keeps the normal connection.">
 <meta property="og:url" content="https://insxnsive.github.io/brisa/en.html">
 <meta property="og:image" content="https://insxnsive.github.io/brisa/assets/og-en.png">
 <meta property="og:image:secure_url" content="https://insxnsive.github.io/brisa/assets/og-en.png">
 <meta property="og:image:type" content="image/png">
 <meta property="og:image:width" content="1200">
 <meta property="og:image:height" content="630">
-<meta property="og:image:alt" content="Brisa. Screen sharing on Discord works again.">
+<meta property="og:image:alt" content="Brisa. WireGuard tunnel just for Discord.">
 <meta name="twitter:card" content="summary_large_image">
-<meta name="twitter:title" content="Brisa: screen sharing on Discord works again">
-<meta name="twitter:description" content="Brisa sends only Discord through a WireGuard tunnel to a server outside Brazil. The rest of the PC keeps the normal connection.">
+<meta name="twitter:title" content="Brisa: WireGuard tunnel just for Discord">
+<meta name="twitter:description" content="Brisa opens a WireGuard tunnel only for Discord. The rest of the PC keeps the normal connection.">
 <meta name="twitter:image" content="https://insxnsive.github.io/brisa/assets/og-en.png">
-<meta name="twitter:image:alt" content="Brisa. Screen sharing on Discord works again.">
+<meta name="twitter:image:alt" content="Brisa. WireGuard tunnel just for Discord.">
 <script id="discord:component-embed" type="application/json">
 {
   "component": {
     "type": 17,
     "accent_color": 1332812,
     "components": [
-      { "type": 10, "content": "# [Brisa](https://insxnsive.github.io/brisa/en.html)\nScreen sharing on Discord works again. Only Discord goes through the tunnel, the rest of the PC keeps the normal connection." },
+      { "type": 10, "content": "# [Brisa](https://insxnsive.github.io/brisa/en.html)\nA WireGuard tunnel only for Discord. The rest of the PC keeps the normal connection." },
       { "type": 12, "items": [ { "media": { "url": "https://insxnsive.github.io/brisa/assets/og-en.png" }, "description": "Brisa: Discord goes out through a tunnel, the rest of the PC does not." } ] },
       { "type": 1, "components": [
         { "type": 2, "style": 5, "url": "https://github.com/insxnsive/brisa/releases/latest/download/Brisa-win-Setup.exe", "label": "Download for Windows" },
@@ -74,8 +74,8 @@
     <div class="wrap">
       <div>
         <span class="tag"><b>Windows</b>Native app, open source</span>
-        <h1 id="hero-title">Share your screen on <em>Discord</em> again.</h1>
-        <p class="lede">In Brazil, Discord Go Live, camera and screen sharing do not work. Brisa opens a WireGuard tunnel to a server outside Brazil and sends only Discord through it. The rest of the PC stays on the normal connection.</p>
+        <h1 id="hero-title">Only <em>Discord</em> goes through the tunnel.</h1>
+        <p class="lede">Brisa opens a WireGuard tunnel for Discord on Windows. Your browser, games and the rest of the PC stay on the normal connection.</p>
         <div class="actions">
           <a class="btn btn-primary btn-lg" href="https://github.com/insxnsive/brisa/releases/latest/download/Brisa-win-Setup.exe">
             <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v11m0 0-4.5-4.5M12 15l4.5-4.5M5 19h14"/></svg>Download for Windows
@@ -114,7 +114,7 @@
             <rect class="tunnel" x="160" y="36" width="196" height="48" rx="24"/>
             <path class="flow" d="M180 60H336"/>
             <text class="t-teal" x="258" y="22" text-anchor="middle">Brisa · WireGuard</text>
-            <text class="t-mono" x="258" y="108" text-anchor="middle">server outside Brazil</text>
+            <text class="t-mono" x="258" y="108" text-anchor="middle">WireGuard server</text>
             <text class="t-mono" x="258" y="226" text-anchor="middle">normal connection, no tunnel</text>
             <circle class="end" cx="538" cy="130" r="7"/>
             <text x="538" y="106" text-anchor="middle">internet</text>
@@ -127,7 +127,7 @@
             <path class="flow" d="M45 74V142"/>
             <text class="t-teal" x="84" y="104">Brisa</text>
             <text class="t-mono" x="84" y="122">WireGuard</text>
-            <text class="t-mono" x="84" y="138">outside Brazil</text>
+            <text class="t-mono" x="84" y="138">Discord only</text>
             <rect class="node" x="210" y="0" width="90" height="36" rx="8"/>
             <text x="255" y="23" text-anchor="middle">The rest</text>
             <path class="p-other" d="M255 36V180L150 240"/>
@@ -135,10 +135,10 @@
             <path class="p-other" d="M150 240V286"/>
             <circle class="end" cx="150" cy="292" r="6"/>
           </svg>
-          <figcaption class="visually-hidden">Two paths to the internet. Discord goes through the Brisa WireGuard tunnel to a server outside Brazil. The browser, games and the rest of the PC go straight out, with no tunnel.</figcaption>
+          <figcaption class="visually-hidden">Two paths to the internet. Discord traffic goes through the Brisa WireGuard tunnel. The browser, games and the rest of the PC go straight out, with no tunnel.</figcaption>
         </figure>
         <div class="legend">
-          <div><i class="l-teal"></i><p><b>Discord</b><span>Goes out through a WireGuard tunnel to a server outside Brazil. Go Live and camera work again.</span></p></div>
+          <div><i class="l-teal"></i><p><b>Discord</b><span>Goes out through a separate WireGuard tunnel without putting the rest of your system on a VPN.</span></p></div>
           <div><i class="l-grey"></i><p><b>Browser, games and everything else</b><span>Stay on your normal connection, the way they always were.</span></p></div>
         </div>
       </div>
@@ -200,7 +200,7 @@
   <section class="band" id="install" aria-labelledby="install-title">
     <div class="wrap">
       <p class="eyebrow">Install</p>
-      <h2 id="install-title">Three steps to Go Live.</h2>
+      <h2 id="install-title">Three steps to connect.</h2>
       <div class="install">
         <div class="panel">
           <ol class="numbered">
@@ -228,6 +228,7 @@
       <a class="brand" href="./en.html"><img src="./assets/icon.png" alt="" width="26" height="26">Brisa</a>
       <p style="margin-top:16px">Free software, no warranty. Brisa is a fork of <a href="https://github.com/bezumiya/GoLiveBypass">GoLiveBypass</a> by bezumiya. The Proton profile helper comes from <a href="https://github.com/hatemosphere/protonvpn-wg-confgen">protonvpn-wg-confgen</a> by hatemosphere.</p>
       <p>Brisa is not affiliated with Discord, Proton or WireSock.</p>
+      <p>Brisa is a split-tunneling tool for Discord traffic. I do not encourage using it to bypass moderation systems or legal and platform restrictions.</p>
     </div>
     <nav aria-label="Project links">
       <a href="https://github.com/insxnsive/brisa">Code on GitHub</a>
