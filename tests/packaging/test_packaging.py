@@ -292,6 +292,30 @@ class ProtonClientVersionTests(unittest.TestCase):
                 )
                 self.assertEqual(mocked.call_count, 0)
 
+    def test_parse_versions_yml_can_ignore_implausible_majors(self):
+        text = 'version: 9.9.9\nversion: 6.10.0\nversion: 6.3.0\n'
+        self.assertEqual(self.package.parse_proton_versions_yml(text), '9.9.9')
+        self.assertEqual(self.package.parse_proton_versions_yml(text, max_major=7), '6.10.0')
+
+    def test_resolve_skips_rogue_major_versions(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = self.make_repo(folder)
+            self.assertEqual(
+                self.package.resolve_proton_client_version(
+                    root, fetcher=lambda _url, _timeout: 'version: 9.9.9\nversion: 6.3.0\n'),
+                '6.3.0',
+            )
+            self.assertEqual(
+                self.package.resolve_proton_client_version(
+                    root, fetcher=lambda _url, _timeout: 'version: 9.9.9\n'),
+                '6.1.2',
+            )
+
+    def test_package_records_proton_client_version_metadata(self):
+        text = SCRIPT.read_text(encoding='utf-8')
+        self.assertGreaterEqual(text.count("'protonClientVersion': proton_version"), 2)
+        self.assertIn("print(f'Using Proton client version: {proton_version}')", text)
+
     def test_package_wires_the_resolved_version_into_the_go_build(self):
         text = SCRIPT.read_text(encoding='utf-8')
         self.assertIn('proton_version = resolve_proton_client_version(REPO)', text)

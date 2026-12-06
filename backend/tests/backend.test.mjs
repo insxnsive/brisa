@@ -2426,3 +2426,25 @@ test("a password read failure is never classified as a rejected credential", () 
   const classified = classifyProtonError(new Error("error reading password: The handle is invalid."));
   assert.notEqual(classified.code, "INVALID_CREDENTIALS");
 });
+
+test("CONFIGURATION_ERROR keeps its code and controlled message", async () => {
+  const rawProse = "cannot write the profile: access denied";
+  assert.deepEqual(
+    normalizeProtonCertificateFailure({ success: false, code: "CONFIGURATION_ERROR", error: rawProse }, "fallback"),
+    {
+      success: false,
+      code: "CONFIGURATION_ERROR",
+      error: "The WireGuard profile could not be generated. Try another route.",
+      retryable: false,
+    },
+  );
+  const login = await withMockedProtonHelper(
+    { code: 1, stdout: JSON.stringify({ success: false, code: "CONFIGURATION_ERROR", error: rawProse }) + "\n" },
+    installDir => loginProton(installDir, "person@example.test", "fixture-password-293"),
+  );
+  assert.equal(login.success, false);
+  assert.equal(login.code, "CONFIGURATION_ERROR");
+  assert.equal(login.retryable, false);
+  assert.equal(login.message, "The WireGuard profile could not be generated. Try another route.");
+  assert.equal(JSON.stringify(login).includes(rawProse), false);
+});

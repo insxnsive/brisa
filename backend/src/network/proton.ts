@@ -687,6 +687,8 @@ function structuredProtonError(code: string): { message: string; retryable: bool
       return { message: INVALID_SESSION_MESSAGE, retryable: false };
     case 'COUNTRY_UNAVAILABLE':
       return { message: COUNTRY_UNAVAILABLE_MESSAGE, retryable: false };
+    case 'CONFIGURATION_ERROR':
+      return { message: 'The WireGuard profile could not be generated. Try another route.', retryable: false };
     default:
       return undefined;
   }

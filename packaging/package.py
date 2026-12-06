@@ -95,11 +95,17 @@ def default_proton_client_version(repo=REPO):
     return match.group(1)
 
 
-def parse_proton_versions_yml(text):
-    """Highest stable X.Y.Z release in upstream versions.yml, or None."""
+def parse_proton_versions_yml(text, max_major=None):
+    """Highest stable X.Y.Z release in upstream versions.yml, or None.
+
+    Entries with a major version above `max_major` are ignored: a rogue release
+    line should never outrank the audited baseline by a whole major version.
+    """
     best, best_key = None, None
     for match in _YML_VERSION_RE.finditer(text or ''):
         key = tuple(int(part) for part in match.group(1).split('.'))
+        if max_major is not None and key[0] > max_major:
+            continue
         if best_key is None or key > best_key:
             best, best_key = match.group(1), key
     return best
@@ -129,10 +135,11 @@ def resolve_proton_client_version(repo=REPO, url=PROTON_VERSIONS_URL, timeout=3,
             return baseline
     if not isinstance(payload, str):
         return baseline
-    fetched = parse_proton_versions_yml(payload)
+    baseline_parts = tuple(int(part) for part in baseline.split('.'))
+    fetched = parse_proton_versions_yml(payload, max_major=baseline_parts[0] + 1)
     if not fetched:
         return baseline
-    if tuple(int(part) for part in fetched.split('.')) >= tuple(int(part) for part in baseline.split('.')):
+    if tuple(int(part) for part in fetched.split('.')) >= baseline_parts:
         return fetched
     return baseline
 
@@ -255,11 +262,14 @@ def package(skip_build=False, output=None, version=None, allow_dirty=False):
     publish = artifacts / 'publish'
     dest = artifacts / 'staging'
     release = artifacts / 'releases'
+    proton_version = default_proton_client_version(REPO)
+    if not skip_build:
+        proton_version = resolve_proton_client_version(REPO)
+    print(f'Using Proton client version: {proton_version}')
     if not skip_build:
         # dotnet publish never deletes files left by earlier publishes; stale ones would ship.
         shutil.rmtree(publish, ignore_errors=True)
         run([tool('node'), 'build.mjs'], cwd=REPO / 'backend')
-        proton_version = resolve_proton_client_version(REPO)
         run([tool('go'), 'build', '-trimpath',
              '-ldflags=-s -w -X protonvpn-wg-confgen/internal/constants.ClientVersion=' + proton_version,
              '-o', 'build/proton-confgen.exe', './cmd/protonvpn-wg'], cwd=REPO / 'tools/proton-confgen')
@@ -284,6 +294,7 @@ def package(skip_build=False, output=None, version=None, allow_dirty=False):
         copy(p, dest / 'docs' / p.name)
     commit = source_commit()
     build_info = {'product': 'Brisa', 'version': version, 'sourceCommit': commit,
+                  'protonClientVersion': proton_version,
                   'repository': 'https://github.com/insxnsive/brisa', 'license': 'GPL-3.0-or-later', 'dirty': dirty}
     make_source_archive(dest / 'source.zip', vendor, build_info)
     (dest / 'build-info.json').write_text(json.dumps(build_info, indent=2), encoding='utf-8')
@@ -299,7 +310,7 @@ def package(skip_build=False, output=None, version=None, allow_dirty=False):
          '--releaseNotes', notes_path, '--outputDir', release, '--skip-updates'])
     copy(dest / 'source.zip', release / ('Brisa-' + version + '-source.zip'))
     write_checksums(release)
-    result = {'version': version, 'releaseDirectory': str(release), 'sourceCommit': commit, 'files': file_manifest(release)}
+    result = {'version': version, 'protonClientVersion': proton_version, 'releaseDirectory': str(release), 'sourceCommit': commit, 'files': file_manifest(release)}
     (artifacts / 'delivery.json').write_text(json.dumps(result, indent=2), encoding='utf-8')
     print(json.dumps(result, indent=2))
     return result
