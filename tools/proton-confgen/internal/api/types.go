@@ -13,6 +13,7 @@ type AuthInfoResponse struct {
 		Enabled int `json:"Enabled"`
 		TOTP    int `json:"TOTP"`
 	} `json:"2FA"`
+	Details ErrorDetails `json:"Details"`
 }
 
 // Session represents a ProtonVPN session

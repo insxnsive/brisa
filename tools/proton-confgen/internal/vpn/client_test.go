@@ -6,13 +6,16 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/ProtonVPN/go-vpn-lib/ed25519"
 
+	"protonvpn-wg-confgen/internal/api"
 	"protonvpn-wg-confgen/internal/auth"
 	"protonvpn-wg-confgen/internal/config"
+	"protonvpn-wg-confgen/internal/constants"
 )
 
 func TestCertificateFeatures(t *testing.T) {
@@ -222,5 +225,95 @@ func TestNonVersionVPNErrorsDoNotEchoVendorProse(t *testing.T) {
 		if strings.Contains(err.Error(), vendorProse) {
 			t.Fatalf("%s error echoed vendor prose: %v", name, err)
 		}
+	}
+}
+
+func TestVPNJSONClassifiesSessionAndTemporaryFailures(t *testing.T) {
+	tests := []struct {
+		name   string
+		status int
+		check  func(error) bool
+	}{
+		{name: "unauthorized", status: http.StatusUnauthorized, check: auth.IsSessionInvalid},
+		{name: "forbidden", status: http.StatusForbidden, check: auth.IsSessionInvalid},
+		{name: "rate limited", status: http.StatusTooManyRequests, check: auth.IsTemporarySessionError},
+		{name: "unavailable", status: http.StatusServiceUnavailable, check: auth.IsTemporarySessionError},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.WriteHeader(tt.status)
+				_, _ = fmt.Fprint(w, `{"Code":8002}`)
+			}))
+			defer server.Close()
+			client := NewClient(&config.Config{APIURL: server.URL}, &api.Session{AccessToken: "access", UID: "uid"})
+
+			checks := map[string]error{}
+			_, checks["servers"] = client.GetServers()
+			_, checks["plan"] = client.GetAccountPlan()
+			_, checks["certificates"] = client.ListCertificates()
+			for name, err := range checks {
+				if err == nil || !tt.check(err) {
+					t.Fatalf("%s error = %T %v; want typed failure", name, err, err)
+				}
+			}
+		})
+	}
+}
+
+func TestVPNJSONMapsOtherHTTPStatusesToProtocolError(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusUnprocessableEntity)
+		_, _ = fmt.Fprint(w, `{"Code":8002}`)
+	}))
+	defer server.Close()
+	client := NewClient(&config.Config{APIURL: server.URL}, &api.Session{AccessToken: "access", UID: "uid"})
+
+	_, err := client.GetServers()
+	var protocolErr *auth.ProtocolError
+	if !errors.As(err, &protocolErr) || protocolErr.StatusCode != http.StatusUnprocessableEntity {
+		t.Fatalf("GetServers() error = %T %v; want HTTP 422 ProtocolError", err, err)
+	}
+}
+
+func TestVPNJSONWrapsTransportErrorsAsTemporary(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+	url := server.URL
+	server.Close()
+
+	client := NewClient(&config.Config{APIURL: url}, &api.Session{AccessToken: "access", UID: "uid"})
+	if _, err := client.GetServers(); !auth.IsTemporarySessionError(err) {
+		t.Fatalf("GetServers() error = %T %v; want TemporarySessionError", err, err)
+	}
+}
+
+func TestGetServersSelfHealsRetiredAppVersion(t *testing.T) {
+	restoreVersion := constants.SetClientVersionForTesting("6.2.0")
+	defer restoreVersion()
+
+	apiServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !strings.Contains(r.Header.Get("x-pm-appversion"), "@9.9.9+") {
+			w.WriteHeader(http.StatusUnprocessableEntity)
+			_, _ = fmt.Fprint(w, `{"Code":5003}`)
+			return
+		}
+		_, _ = fmt.Fprint(w, `{"Code":1000,"LogicalServers":[{"Name":"node-1"}]}`)
+	}))
+	defer apiServer.Close()
+
+	versions := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = fmt.Fprint(w, "version: 9.9.9\n")
+	}))
+	defer versions.Close()
+	restoreURL := auth.SetVersionsURLForTesting(versions.URL)
+	defer restoreURL()
+
+	client := NewClient(&config.Config{
+		APIURL:      apiServer.URL,
+		SessionFile: filepath.Join(t.TempDir(), "proton-session.json"),
+	}, &api.Session{AccessToken: "access", UID: "uid"})
+	servers, err := client.GetServers()
+	if err != nil || len(servers) != 1 || servers[0].Name != "node-1" {
+		t.Fatalf("GetServers() = %#v, %v; want healed server list", servers, err)
 	}
 }

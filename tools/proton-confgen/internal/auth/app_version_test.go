@@ -14,6 +14,7 @@ import (
 
 	"protonvpn-wg-confgen/internal/api"
 	"protonvpn-wg-confgen/internal/config"
+	"protonvpn-wg-confgen/internal/constants"
 )
 
 func TestAuthenticationErrorMapsAppVersionCodes(t *testing.T) {
@@ -214,6 +215,235 @@ func TestAuthenticateAndCheckSessionKeepFileOnAppVersionError(t *testing.T) {
 	}
 }
 
+func TestLoadCachedClientVersionAdoptsOnlyNewer(t *testing.T) {
+	restoreVersion := constants.SetClientVersionForTesting("6.2.0")
+	defer restoreVersion()
+
+	root := t.TempDir()
+	sessionFile := filepath.Join(root, "proton-session.json")
+	cacheFile := filepath.Join(root, "proton-client-version.json")
+
+	if err := os.WriteFile(cacheFile, []byte(`{"clientVersion":"6.3.1","updatedAt":"2026-12-06T00:00:00Z"}`), 0o600); err != nil {
+		t.Fatalf("WriteFile() error = %v", err)
+	}
+	LoadCachedClientVersion(sessionFile)
+	if got := constants.GetClientVersion(); got != "6.3.1" {
+		t.Fatalf("cached version = %q; want 6.3.1", got)
+	}
+
+	if err := os.WriteFile(cacheFile, []byte(`{"clientVersion":"6.0.0","updatedAt":"2026-12-06T00:00:00Z"}`), 0o600); err != nil {
+		t.Fatalf("WriteFile() error = %v", err)
+	}
+	LoadCachedClientVersion(sessionFile)
+	if got := constants.GetClientVersion(); got != "6.3.1" {
+		t.Fatalf("cached downgrade was adopted: %q", got)
+	}
+}
+
+func TestLoadCachedClientVersionRejectsOversizedFile(t *testing.T) {
+	restoreVersion := constants.SetClientVersionForTesting("6.2.0")
+	defer restoreVersion()
+
+	root := t.TempDir()
+	sessionFile := filepath.Join(root, "proton-session.json")
+	payload := `{"clientVersion":"6.9.0","updatedAt":"` + strings.Repeat("x", 5000) + `"}`
+	if err := os.WriteFile(filepath.Join(root, "proton-client-version.json"), []byte(payload), 0o600); err != nil {
+		t.Fatalf("WriteFile() error = %v", err)
+	}
+	LoadCachedClientVersion(sessionFile)
+	if got := constants.GetClientVersion(); got != "6.2.0" {
+		t.Fatalf("oversized cache was adopted: %q", got)
+	}
+}
+
+func TestLoadCachedClientVersionRejectsSymlinkTarget(t *testing.T) {
+	restoreVersion := constants.SetClientVersionForTesting("6.2.0")
+	defer restoreVersion()
+
+	root := t.TempDir()
+	realFile := filepath.Join(root, "real-version.json")
+	if err := os.WriteFile(realFile, []byte(`{"clientVersion":"6.9.0","updatedAt":"2026-12-06T00:00:00Z"}`), 0o600); err != nil {
+		t.Fatalf("WriteFile() error = %v", err)
+	}
+	sessionFile := filepath.Join(root, "proton-session.json")
+	if err := os.Symlink(realFile, filepath.Join(root, "proton-client-version.json")); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+	LoadCachedClientVersion(sessionFile)
+	if got := constants.GetClientVersion(); got != "6.2.0" {
+		t.Fatalf("symlinked cache was adopted: %q", got)
+	}
+}
+
+func TestEffectiveVersionsURL(t *testing.T) {
+	restore := SetVersionsURLForTesting("")
+	defer restore()
+
+	if got := effectiveVersionsURL(""); got != constants.DefaultVersionsURL {
+		t.Fatalf("effectiveVersionsURL(\"\") = %q; want default", got)
+	}
+	if got := effectiveVersionsURL(constants.DefaultAPIURL); got != constants.DefaultVersionsURL {
+		t.Fatalf("effectiveVersionsURL(default) = %q; want default", got)
+	}
+	if got := effectiveVersionsURL("http://127.0.0.1:12345"); got != "" {
+		t.Fatalf("effectiveVersionsURL(mock) = %q; want empty so tests never reach GitHub", got)
+	}
+
+	overrideRestore := SetVersionsURLForTesting("http://127.0.0.1:1/versions.yml")
+	defer overrideRestore()
+	if got := effectiveVersionsURL("http://127.0.0.1:12345"); got != "http://127.0.0.1:1/versions.yml" {
+		t.Fatalf("effectiveVersionsURL with override = %q", got)
+	}
+}
+
+func TestRefreshClientVersionContextAdoptsNewerAndCaches(t *testing.T) {
+	restoreVersion := constants.SetClientVersionForTesting("6.2.0")
+	defer restoreVersion()
+
+	versions := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = fmt.Fprint(w, "version: 6.2.9\n")
+	}))
+	defer versions.Close()
+	restoreURL := SetVersionsURLForTesting(versions.URL)
+	defer restoreURL()
+
+	root := t.TempDir()
+	sessionFile := filepath.Join(root, "proton-session.json")
+	got, healed := RefreshClientVersionContext(context.Background(), versions.Client(), "http://127.0.0.1:12345", sessionFile)
+	if !healed || got != "6.2.9" {
+		t.Fatalf("RefreshClientVersionContext() = %q, %v; want 6.2.9, true", got, healed)
+	}
+	if constants.GetClientVersion() != "6.2.9" {
+		t.Fatalf("version = %q; want 6.2.9", constants.GetClientVersion())
+	}
+	cached, err := os.ReadFile(filepath.Join(root, "proton-client-version.json"))
+	if err != nil {
+		t.Fatalf("cache file error = %v", err)
+	}
+	if !strings.Contains(string(cached), "6.2.9") {
+		t.Fatalf("cache file = %s; want adopted version", cached)
+	}
+
+	if again, healedAgain := RefreshClientVersionContext(context.Background(), versions.Client(), "http://127.0.0.1:12345", sessionFile); healedAgain || again != "" {
+		t.Fatalf("second refresh = %q, %v; want no adoption", again, healedAgain)
+	}
+}
+
+func TestAuthInfoSelfHealsRetiredAppVersion(t *testing.T) {
+	restoreVersion := constants.SetClientVersionForTesting("6.2.0")
+	defer restoreVersion()
+
+	var headers []string
+	apiServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		header := r.Header.Get("x-pm-appversion")
+		headers = append(headers, header)
+		if !strings.Contains(header, "@9.9.9+") {
+			w.WriteHeader(http.StatusUnprocessableEntity)
+			_, _ = fmt.Fprint(w, `{"Code":5003}`)
+			return
+		}
+		_, _ = fmt.Fprint(w, `{"Code":1000,"Version":1,"Modulus":"bW9k","ServerEphemeral":"ZXBo","Salt":"c2FsdA==","SRPSession":"c3Jw"}`)
+	}))
+	defer apiServer.Close()
+
+	versions := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = fmt.Fprint(w, "version: 9.9.9\n")
+	}))
+	defer versions.Close()
+	restoreURL := SetVersionsURLForTesting(versions.URL)
+	defer restoreURL()
+
+	client := NewClient(&config.Config{
+		APIURL:      apiServer.URL,
+		Username:    "synthetic@example.com",
+		SessionFile: filepath.Join(t.TempDir(), "proton-session.json"),
+	})
+	if _, err := client.getAuthInfoContext(context.Background()); err != nil {
+		t.Fatalf("getAuthInfoContext() error = %v", err)
+	}
+	if len(headers) != 2 || !strings.Contains(headers[1], "@9.9.9+") {
+		t.Fatalf("app version headers = %v; want one retry with the refreshed version", headers)
+	}
+}
+
+func TestCheckSessionSelfHealsRetiredAppVersion(t *testing.T) {
+	restoreVersion := constants.SetClientVersionForTesting("6.2.0")
+	defer restoreVersion()
+
+	root := t.TempDir()
+	sessionFile := filepath.Join(root, "proton-session.json")
+	if err := NewSessionStore(sessionFile).Save(auditSession("access", "refresh", 30*24*60*60), "audit@example.com", 30*24*time.Hour); err != nil {
+		t.Fatalf("Save() error = %v", err)
+	}
+
+	apiServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !strings.Contains(r.Header.Get("x-pm-appversion"), "@9.9.9+") {
+			w.WriteHeader(http.StatusUnprocessableEntity)
+			_, _ = fmt.Fprint(w, `{"Code":5003}`)
+			return
+		}
+		_, _ = fmt.Fprint(w, `{"Code":1000,"LogicalServers":[]}`)
+	}))
+	defer apiServer.Close()
+
+	versions := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = fmt.Fprint(w, "version: 9.9.9\n")
+	}))
+	defer versions.Close()
+	restoreURL := SetVersionsURLForTesting(versions.URL)
+	defer restoreURL()
+
+	client := NewClient(&config.Config{
+		APIURL:      apiServer.URL,
+		Username:    "audit@example.com",
+		SessionFile: sessionFile,
+		JSONOutput:  true,
+	})
+	session, _, err := client.CheckSession()
+	if err != nil || session == nil {
+		t.Fatalf("CheckSession() = %#v, %v; want healed session", session, err)
+	}
+}
+
+func TestRefreshSessionSelfHealsRetiredAppVersion(t *testing.T) {
+	restoreVersion := constants.SetClientVersionForTesting("6.2.0")
+	defer restoreVersion()
+
+	root := t.TempDir()
+	sessionFile := filepath.Join(root, "proton-session.json")
+	if err := NewSessionStore(sessionFile).Save(auditSession("access", "refresh", 30*24*60*60), "audit@example.com", 30*24*time.Hour); err != nil {
+		t.Fatalf("Save() error = %v", err)
+	}
+
+	apiServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !strings.Contains(r.Header.Get("x-pm-appversion"), "@9.9.9+") {
+			w.WriteHeader(http.StatusUnprocessableEntity)
+			_, _ = fmt.Fprint(w, `{"Code":5003}`)
+			return
+		}
+		_, _ = fmt.Fprint(w, `{"Code":1000,"AccessToken":"access-new","RefreshToken":"refresh-new","UID":"uid-audit","ExpiresIn":3600}`)
+	}))
+	defer apiServer.Close()
+
+	versions := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = fmt.Fprint(w, "version: 9.9.9\n")
+	}))
+	defer versions.Close()
+	restoreURL := SetVersionsURLForTesting(versions.URL)
+	defer restoreURL()
+
+	client := NewClient(&config.Config{
+		APIURL:      apiServer.URL,
+		Username:    "audit@example.com",
+		SessionFile: sessionFile,
+		JSONOutput:  true,
+	})
+	refreshed, err := client.handleSessionRefreshContext(context.Background(), auditSession("access", "refresh", 30*24*60*60), "reason")
+	if err != nil || refreshed == nil || refreshed.AccessToken != "access-new" {
+		t.Fatalf("handleSessionRefreshContext() = %#v, %v; want healed session", refreshed, err)
+	}
+}
+
 func containsAll(value string, parts ...string) bool {
 	for _, part := range parts {
 		if !contains(value, part) {
@@ -234,4 +464,18 @@ func indexOf(value, part string) int {
 		}
 	}
 	return -1
+}
+
+func TestLoadCachedClientVersionRejectsNonRegularTarget(t *testing.T) {
+	restoreVersion := constants.SetClientVersionForTesting("6.2.0")
+	defer restoreVersion()
+
+	root := t.TempDir()
+	if err := os.Mkdir(filepath.Join(root, "proton-client-version.json"), 0o700); err != nil {
+		t.Fatalf("Mkdir() error = %v", err)
+	}
+	LoadCachedClientVersion(filepath.Join(root, "proton-session.json"))
+	if got := constants.GetClientVersion(); got != "6.2.0" {
+		t.Fatalf("non-regular cache was adopted: %q", got)
+	}
 }

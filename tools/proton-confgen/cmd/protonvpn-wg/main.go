@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
 	"os"
 	"path/filepath"
 	"slices"
@@ -52,6 +53,17 @@ func jsonErrorResponse(err error) map[string]any {
 	}
 	if auth.IsAppVersionError(err) {
 		response["code"] = "APP_VERSION_UNSUPPORTED"
+		response["retryable"] = false
+		return response
+	}
+	if auth.IsSessionInvalid(err) {
+		response["code"] = "INVALID_SESSION"
+		response["retryable"] = false
+		return response
+	}
+	var protocolErr *auth.ProtocolError
+	if errors.As(err, &protocolErr) && (protocolErr.StatusCode == http.StatusUnauthorized || protocolErr.StatusCode == http.StatusForbidden) {
+		response["code"] = "INVALID_SESSION"
 		response["retryable"] = false
 		return response
 	}

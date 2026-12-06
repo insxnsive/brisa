@@ -114,6 +114,55 @@ func isTemporaryHTTPStatus(status int) bool {
 		status >= 500
 }
 
+// doAuthWithVersionRetry performs one authentication request. If Proton rejects
+// the app version, it refreshes the published version once and rebuilds the
+// request with the new headers before retrying. build must construct a fresh
+// request on every call so the refreshed headers are actually sent.
+func (c *Client) doAuthWithVersionRetry(ctx context.Context, build func() (*http.Request, error), operation string, out any) (int, error) {
+	req, err := build()
+	if err != nil {
+		return 0, err
+	}
+	status, err := doAuthJSON(ctx, c.httpClient, req, operation, out)
+	if err == nil || !IsAppVersionError(err) {
+		return status, err
+	}
+	if _, healed := RefreshClientVersionContext(ctx, c.httpClient, c.config.APIURL, c.config.SessionFile); !healed {
+		return status, err
+	}
+	req, err = build()
+	if err != nil {
+		return 0, err
+	}
+	return doAuthJSON(ctx, c.httpClient, req, operation, out)
+}
+
+// verifySessionWithVersionRetry retries a session check once after adopting a
+// newer client version. A permanent rejection still reaches the caller.
+func (c *Client) verifySessionWithVersionRetry(ctx context.Context, session *api.Session) (bool, error) {
+	valid, err := VerifySessionStatusContext(ctx, c.httpClient, c.config.APIURL, session)
+	if err == nil || !IsAppVersionError(err) {
+		return valid, err
+	}
+	if _, healed := RefreshClientVersionContext(ctx, c.httpClient, c.config.APIURL, c.config.SessionFile); !healed {
+		return valid, err
+	}
+	return VerifySessionStatusContext(ctx, c.httpClient, c.config.APIURL, session)
+}
+
+// refreshSessionWithVersionRetry retries a token refresh once after adopting a
+// newer client version. A permanent rejection still reaches the caller.
+func (c *Client) refreshSessionWithVersionRetry(ctx context.Context, session *api.Session) (*api.Session, error) {
+	refreshed, err := RefreshSessionContext(ctx, c.httpClient, c.config.APIURL, session)
+	if err == nil || !IsAppVersionError(err) {
+		return refreshed, err
+	}
+	if _, healed := RefreshClientVersionContext(ctx, c.httpClient, c.config.APIURL, c.config.SessionFile); !healed {
+		return refreshed, err
+	}
+	return RefreshSessionContext(ctx, c.httpClient, c.config.APIURL, session)
+}
+
 // doAuthJSON is deliberately local to auth. api.Do is used by older
 // non-authentication clients and includes a response-body snippet in errors;
 // authentication responses can contain challenge material or server-provided
@@ -221,6 +270,9 @@ func (c *Client) cancelActiveAuthenticationLocked() context.CancelFunc {
 
 // NewClient creates a new authentication client
 func NewClient(cfg *config.Config) *Client {
+	if cfg != nil && cfg.SessionFile != "" {
+		LoadCachedClientVersion(cfg.SessionFile)
+	}
 	return &Client{
 		config:       cfg,
 		sessionStore: NewSessionStore(cfg.SessionFile),
@@ -277,7 +329,7 @@ func (c *Client) CheckSessionContext(ctx context.Context) (*api.Session, time.Du
 	if savedSession == nil {
 		return nil, 0, fmt.Errorf("no saved session found")
 	}
-	valid, verifyErr := VerifySessionStatusContext(ctx, c.httpClient, c.config.APIURL, savedSession)
+	valid, verifyErr := c.verifySessionWithVersionRetry(ctx, savedSession)
 	if verifyErr != nil {
 		return nil, 0, verifyErr
 	}
@@ -304,15 +356,21 @@ func (c *Client) handleSessionRefreshWithGeneration(ctx context.Context, generat
 	if err := c.requireCurrentOperation(ctx, generation); err != nil {
 		return nil, err
 	}
-	fmt.Println(reason)
-	refreshedSession, err := RefreshSessionContext(ctx, c.httpClient, c.config.APIURL, savedSession)
+	if !c.config.JSONOutput {
+		fmt.Println(reason)
+	}
+	refreshedSession, err := c.refreshSessionWithVersionRetry(ctx, savedSession)
 	if err != nil {
 		if errors.Is(err, context.Canceled) || IsTemporarySessionError(err) {
-			fmt.Println("Could not refresh the saved Proton session temporarily; keeping it for a later retry.")
+			if !c.config.JSONOutput {
+				fmt.Println("Could not refresh the saved Proton session temporarily; keeping it for a later retry.")
+			}
 			return nil, err
 		}
 		if IsAppVersionError(err) {
-			fmt.Println("Proton no longer accepts this app version; keeping the saved session until Brisa is updated.")
+			if !c.config.JSONOutput {
+				fmt.Println("Proton no longer accepts this app version; keeping the saved session until Brisa is updated.")
+			}
 			return nil, err
 		}
 		if !IsSessionInvalid(err) {
@@ -320,17 +378,21 @@ func (c *Client) handleSessionRefreshWithGeneration(ctx context.Context, generat
 			// refresh token was revoked. Preserve the cache for diagnosis/retry.
 			return nil, err
 		}
-		fmt.Println("Saved Proton session was rejected; re-authenticating with password...")
-		fmt.Println("(Your trusted device status for MFA will be preserved)")
+		if !c.config.JSONOutput {
+			fmt.Println("Saved Proton session was rejected; re-authenticating with password...")
+			fmt.Println("(Your trusted device status for MFA will be preserved)")
+		}
 		if deleteErr := c.deleteSessionIfCurrent(ctx, generation, savedSession); deleteErr != nil {
 			return nil, fmt.Errorf("failed to remove rejected saved session: %w", deleteErr)
 		}
 		return nil, nil
 	}
 
-	fmt.Println("Session refreshed successfully!")
+	if !c.config.JSONOutput {
+		fmt.Println("Session refreshed successfully!")
+	}
 	// Check if refresh token was rotated
-	if savedSession.RefreshToken != refreshedSession.RefreshToken {
+	if savedSession.RefreshToken != refreshedSession.RefreshToken && !c.config.JSONOutput {
 		fmt.Println("Refresh token was rotated")
 	}
 
@@ -361,7 +423,9 @@ func (c *Client) tryExistingSessionWithGeneration(ctx context.Context, generatio
 	}
 	savedSession, timeUntilExpiry, err := c.sessionStore.LoadContext(ctx, c.config.Username)
 	if err != nil {
-		fmt.Printf("Warning: Failed to load saved session: %v\n", err)
+		if !c.config.JSONOutput {
+			fmt.Printf("Warning: Failed to load saved session: %v\n", err)
+		}
 		return nil, err
 	}
 
@@ -379,20 +443,24 @@ func (c *Client) tryExistingSessionWithGeneration(ctx context.Context, generatio
 		return c.handleSessionRefreshWithGeneration(ctx, generation, savedSession, reason)
 	}
 
-	valid, verifyErr := VerifySessionStatusContext(ctx, c.httpClient, c.config.APIURL, savedSession)
+	valid, verifyErr := c.verifySessionWithVersionRetry(ctx, savedSession)
 	if verifyErr != nil {
 		if IsAppVersionError(verifyErr) {
-			fmt.Println("Proton no longer accepts this app version; keeping the saved session until Brisa is updated.")
+			if !c.config.JSONOutput {
+				fmt.Println("Proton no longer accepts this app version; keeping the saved session until Brisa is updated.")
+			}
 			return nil, verifyErr
 		}
 		if IsSessionInvalid(verifyErr) {
-			fmt.Println("Saved session invalid, re-authenticating...")
+			if !c.config.JSONOutput {
+				fmt.Println("Saved session invalid, re-authenticating...")
+			}
 			if err := c.deleteSessionIfCurrent(ctx, generation, savedSession); err != nil {
 				return nil, fmt.Errorf("failed to remove invalid saved session: %w", err)
 			}
 			return nil, nil
 		}
-		if IsTemporarySessionError(verifyErr) {
+		if IsTemporarySessionError(verifyErr) && !c.config.JSONOutput {
 			fmt.Println("Could not verify the saved Proton session because the network is temporarily unavailable; keeping it for a later retry.")
 		}
 		return nil, verifyErr
@@ -401,7 +469,9 @@ func (c *Client) tryExistingSessionWithGeneration(ctx context.Context, generatio
 		if err := c.requireCurrentOperation(ctx, generation); err != nil {
 			return nil, err
 		}
-		fmt.Printf("Using saved session (expires in %s)\n", timeutil.HumanizeDuration(timeUntilExpiry))
+		if !c.config.JSONOutput {
+			fmt.Printf("Using saved session (expires in %s)\n", timeutil.HumanizeDuration(timeUntilExpiry))
+		}
 		return savedSession, nil
 	}
 
@@ -738,6 +808,16 @@ func (c *Client) ensureUsername() error {
 
 func (c *Client) ensurePassword() error {
 	if c.config.Password == "" {
+		// A JSON caller or a non-interactive stdin has nobody to answer the
+		// prompt. Reading it produced "The handle is invalid" on Windows and an
+		// untyped UNKNOWN error, so fail with a contract the GUI can classify
+		// and never write the prompt into the JSON payload on stdout.
+		if c.config.JSONOutput || !term.IsTerminal(int(os.Stdin.Fd())) {
+			if c.config.LoginOnly {
+				return &InvalidCredentialsError{Code: CodeWrongPassword}
+			}
+			return &SessionInvalidError{}
+		}
 		const stdinFileDescriptor = 0
 		fmt.Print("Password: ")
 		passwordBytes, err := term.ReadPassword(stdinFileDescriptor)
@@ -783,14 +863,16 @@ func (c *Client) getAuthInfo() (*api.AuthInfoResponse, error) {
 }
 
 func (c *Client) getAuthInfoContext(ctx context.Context) (*api.AuthInfoResponse, error) {
-	req, err := api.NewRequest(http.MethodPost, c.config.APIURL+constants.AuthInfoPath,
-		map[string]any{"Username": c.config.Username}, nil)
-	if err != nil {
-		return nil, err
-	}
-
 	var authInfo api.AuthInfoResponse
-	status, err := doAuthJSON(ctx, c.httpClient, req, "auth info", &authInfo)
+	status, err := c.doAuthWithVersionRetry(ctx, func() (*http.Request, error) {
+		req, err := api.NewRequest(http.MethodPost, c.config.APIURL+constants.AuthInfoPath,
+			map[string]any{"Username": c.config.Username}, nil)
+		if err != nil {
+			return nil, err
+		}
+		api.SetHumanVerification(req, c.config.HVToken, c.config.HumanVerificationMethod())
+		return req, nil
+	}, "auth info", &authInfo)
 	if err != nil {
 		return nil, err
 	}
@@ -799,6 +881,9 @@ func (c *Client) getAuthInfoContext(ctx context.Context) (*api.AuthInfoResponse,
 	}
 	if status < 200 || status >= 300 {
 		if authInfo.Code != 0 && !constants.IsSuccessCode(authInfo.Code) {
+			if authInfo.Code == CodeCaptchaRequired {
+				return nil, NewHumanVerificationError(authInfo.Details, c.config.APIURL, c.config.HVToken != "")
+			}
 			return nil, newAuthenticationError(authInfo.Code)
 		}
 		return nil, &ProtocolError{Operation: "auth info", StatusCode: status}
@@ -807,6 +892,9 @@ func (c *Client) getAuthInfoContext(ctx context.Context) (*api.AuthInfoResponse,
 	if !constants.IsSuccessCode(authInfo.Code) {
 		if authInfo.Code == 0 {
 			return nil, &ProtocolError{Operation: "auth info", StatusCode: status}
+		}
+		if authInfo.Code == CodeCaptchaRequired {
+			return nil, NewHumanVerificationError(authInfo.Details, c.config.APIURL, c.config.HVToken != "")
 		}
 		return nil, newAuthenticationError(authInfo.Code)
 	}
@@ -826,14 +914,15 @@ func (c *Client) sendAuthRequest(authReq map[string]any) (*api.Session, error) {
 }
 
 func (c *Client) sendAuthRequestContext(ctx context.Context, authReq map[string]any) (*api.Session, error) {
-	req, err := api.NewRequest(http.MethodPost, c.config.APIURL+constants.AuthPath, authReq, nil)
-	if err != nil {
-		return nil, err
-	}
-	api.SetHumanVerification(req, c.config.HVToken, c.config.HumanVerificationMethod())
-
 	var session api.Session
-	status, err := doAuthJSON(ctx, c.httpClient, req, "authentication", &session)
+	status, err := c.doAuthWithVersionRetry(ctx, func() (*http.Request, error) {
+		req, err := api.NewRequest(http.MethodPost, c.config.APIURL+constants.AuthPath, authReq, nil)
+		if err != nil {
+			return nil, err
+		}
+		api.SetHumanVerification(req, c.config.HVToken, c.config.HumanVerificationMethod())
+		return req, nil
+	}, "authentication", &session)
 	if err != nil {
 		return nil, err
 	}

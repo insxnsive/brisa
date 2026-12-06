@@ -2,6 +2,7 @@
 package vpn
 
 import (
+	"context"
 	"fmt"
 	"net/http"
 	"time"
@@ -31,12 +32,9 @@ func NewClient(cfg *config.Config, session *api.Session) *Client {
 	}
 }
 
-// doJSON performs an authenticated request and decodes the JSON response into out.
-func (c *Client) doJSON(method, url string, body, out any) error {
-	_, err := c.doJSONWithStatus(method, url, body, out, false)
-	return err
-}
-
+// doJSONWithStatus performs an authenticated request and decodes the JSON
+// response into out. It is retained for the certificate endpoint, which has its
+// own app version, captcha and status handling.
 func (c *Client) doJSONWithStatus(method, url string, body, out any, humanVerification bool) (int, error) {
 	req, err := api.NewRequest(method, url, body, c.session)
 	if err != nil {
@@ -48,6 +46,81 @@ func (c *Client) doJSONWithStatus(method, url string, body, out any, humanVerifi
 	return api.DoWithStatus(c.httpClient, req, out)
 }
 
+// doVPNRequestOnce performs one authenticated request and decodes the response.
+func (c *Client) doVPNRequestOnce(ctx context.Context, method, url string, body, out any) (int, error) {
+	req, err := api.NewRequest(method, url, body, c.session)
+	if err != nil {
+		return 0, err
+	}
+	if ctx != nil {
+		req = req.WithContext(ctx)
+	}
+	return api.DoWithStatus(c.httpClient, req, out)
+}
+
+// responseCode returns the decoded Proton envelope code so the caller can
+// classify failures that arrive with a non-2xx status.
+func responseCode(out any) int {
+	switch v := out.(type) {
+	case *api.VPNInfo:
+		return v.Code
+	case *api.LogicalsResponse:
+		return v.Code
+	case *api.VPNSettingsResponse:
+		return v.Code
+	case *api.CertListResponse:
+		return v.Code
+	default:
+		return 0
+	}
+}
+
+func resetVPNResponse(out any) {
+	switch v := out.(type) {
+	case *api.VPNInfo:
+		*v = api.VPNInfo{}
+	case *api.LogicalsResponse:
+		*v = api.LogicalsResponse{}
+	case *api.VPNSettingsResponse:
+		*v = api.VPNSettingsResponse{}
+	case *api.CertListResponse:
+		*v = api.CertListResponse{}
+	}
+}
+
+// doVPNJSON performs a VPN API request with typed failure classification. A
+// retired app version is retried once after adopting a newer published version.
+// Transport and JSON failures become retryable temporary errors, HTTP 401/403
+// become invalid-session errors, and any other non-2xx status becomes a
+// protocol error, so callers never see an untyped UNKNOWN.
+func (c *Client) doVPNJSON(ctx context.Context, method, url string, body, out any, operation string) error {
+	status, err := c.doVPNRequestOnce(ctx, method, url, body, out)
+	if err == nil && auth.IsAppVersionCode(responseCode(out)) {
+		if _, healed := auth.RefreshClientVersionContext(ctx, c.httpClient, c.config.APIURL, c.config.SessionFile); healed {
+			resetVPNResponse(out)
+			status, err = c.doVPNRequestOnce(ctx, method, url, body, out)
+		}
+	}
+	if err != nil {
+		return &auth.TemporarySessionError{Err: err, Operation: operation}
+	}
+	if code := responseCode(out); auth.IsAppVersionCode(code) {
+		return &auth.AppVersionError{Code: code}
+	}
+	switch {
+	case status == http.StatusUnauthorized || status == http.StatusForbidden:
+		return &auth.SessionInvalidError{StatusCode: status}
+	case status == http.StatusRequestTimeout || status == http.StatusTooEarly || status == http.StatusTooManyRequests || status >= 500:
+		return &auth.TemporarySessionError{Err: fmt.Errorf("HTTP %d", status), Operation: operation}
+	case status < 200 || status >= 300:
+		return &auth.ProtocolError{Operation: operation, StatusCode: status}
+	}
+	if code := responseCode(out); code != 0 && !constants.IsSuccessCode(code) {
+		return &auth.ProtocolError{Operation: operation, StatusCode: status}
+	}
+	return nil
+}
+
 // requestCertificate posts a certificate request and validates the response code.
 func (c *Client) requestCertificate(certReq map[string]any) (*api.VPNInfo, error) {
 	var vpnInfo api.VPNInfo
@@ -57,7 +130,16 @@ func (c *Client) requestCertificate(certReq map[string]any) (*api.VPNInfo, error
 	}
 
 	if auth.IsAppVersionCode(vpnInfo.Code) {
-		return nil, &auth.AppVersionError{Code: vpnInfo.Code}
+		if _, healed := auth.RefreshClientVersionContext(context.Background(), c.httpClient, c.config.APIURL, c.config.SessionFile); healed {
+			vpnInfo = api.VPNInfo{}
+			status, err = c.doJSONWithStatus(http.MethodPost, c.config.APIURL+constants.CertificatePath, certReq, &vpnInfo, true)
+			if err != nil {
+				return nil, &auth.TemporarySessionError{Err: err, Operation: "certificate request"}
+			}
+		}
+		if auth.IsAppVersionCode(vpnInfo.Code) {
+			return nil, &auth.AppVersionError{Code: vpnInfo.Code}
+		}
 	}
 	if vpnInfo.Code == auth.CodeCaptchaRequired {
 		return nil, auth.NewHumanVerificationError(vpnInfo.Details, c.config.APIURL, c.config.HVToken != "")
@@ -129,15 +211,8 @@ func (c *Client) RenewCertificate(publicKeyPEM, deviceName string) (*api.VPNInfo
 // GetServers fetches the list of VPN servers
 func (c *Client) GetServers() ([]api.LogicalServer, error) {
 	var response api.LogicalsResponse
-	if err := c.doJSON(http.MethodGet, c.config.APIURL+constants.LogicalsPath, nil, &response); err != nil {
+	if err := c.doVPNJSON(context.Background(), http.MethodGet, c.config.APIURL+constants.LogicalsPath, nil, &response, "server list"); err != nil {
 		return nil, err
-	}
-
-	if auth.IsAppVersionCode(response.Code) {
-		return nil, &auth.AppVersionError{Code: response.Code}
-	}
-	if !constants.IsSuccessCode(response.Code) {
-		return nil, fmt.Errorf("API returned error code: %d", response.Code)
 	}
 
 	return response.LogicalServers, nil
@@ -148,16 +223,10 @@ func (c *Client) GetServers() ([]api.LogicalServer, error) {
 // plan classification is an account API concern, independent of route reachability.
 func (c *Client) GetAccountPlan() (*api.AccountPlan, error) {
 	var response api.VPNSettingsResponse
-	if err := c.doJSON(http.MethodGet, c.config.APIURL+constants.VPNSettingsPath, nil, &response); err != nil {
+	if err := c.doVPNJSON(context.Background(), http.MethodGet, c.config.APIURL+constants.VPNSettingsPath, nil, &response, "account plan request"); err != nil {
 		return nil, err
 	}
 
-	if auth.IsAppVersionCode(response.Code) {
-		return nil, &auth.AppVersionError{Code: response.Code}
-	}
-	if response.Code != 0 && !constants.IsSuccessCode(response.Code) {
-		return nil, fmt.Errorf("account plan request failed, code: %d", response.Code)
-	}
 	if response.VPN == nil || response.VPN.MaxTier == nil {
 		return nil, fmt.Errorf("account plan response did not include VPN.MaxTier")
 	}
@@ -185,14 +254,8 @@ func (c *Client) ListCertificates() ([]api.VPNCertificate, error) {
 		}
 
 		var page api.CertListResponse
-		if err := c.doJSON(http.MethodGet, u, nil, &page); err != nil {
+		if err := c.doVPNJSON(context.Background(), http.MethodGet, u, nil, &page, "certificate list"); err != nil {
 			return nil, err
-		}
-		if auth.IsAppVersionCode(page.Code) {
-			return nil, &auth.AppVersionError{Code: page.Code}
-		}
-		if !constants.IsSuccessCode(page.Code) {
-			return nil, fmt.Errorf("list certificates failed, code: %d", page.Code)
 		}
 
 		all = append(all, page.Certificates...)
