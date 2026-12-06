@@ -3,8 +3,10 @@
   <img src="src/Brisa/Assets/Brisa.png" width="112" alt="Brisa">
   
   <h1>Brisa VPN</h1>
+
+  <img src="https://count.getloli.com/@insxnsive%2Fbrisa?theme=rule34&padding=5&offset=0&align=center&scale=1&pixelated=1&darkmode=auto" alt="insxnsive/brisa" />
   
-  <p><strong>O Discord passa pelo WireGuard e você tem tela de novo.</strong></p>
+  <p><strong>Um túnel WireGuard só para o Discord, sem colocar o resto do PC na VPN.</strong></p>
   
   <p>
     <a href="https://github.com/insxnsive/brisa/releases"><img src="https://img.shields.io/github/v/release/insxnsive/brisa?style=flat-square&label=vers%C3%A3o" alt="versão"></a>
@@ -15,13 +17,6 @@
   
   [Baixar](https://github.com/insxnsive/brisa/releases) · [Instalar](#instalar) · [Recursos](#recursos) · [Uso](#uso) · [Requisitos](#requisitos) · [Documentação](#documentação) · [Licença](#licença) · [English](README.en.md)
 </div>
-
-<p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="https://i.imgur.com/8YCDiqr.png" />
-    <img src="https://i.imgur.com/8YCDiqr.png" alt="Website do Brisa https://insxnsive.github.io/brisa/ explicando a lógica do tunelamento dívido." width="460" />
-  </picture>
-</p>
 
 ## Instalar
 
@@ -90,3 +85,5 @@ Bugs e sugestões vão nas [Issues](https://github.com/insxnsive/brisa/issues). 
 [GPL-3.0-or-later](LICENSE), sem garantia. O Brisa é um fork nativo do [GoLiveBypass](https://github.com/bezumiya/GoLiveBypass). A interface Electron e o plugin foram removidos, e os avisos de direitos autorais originais foram mantidos. A ferramenta que gera os perfis da Proton vem do [hatemosphere/protonvpn-wg-confgen](https://github.com/hatemosphere/protonvpn-wg-confgen).
 
 O Brisa não tem vínculo com Discord, Proton ou WireSock.
+
+O Brisa é uma ferramenta de tunelamento dividido para o Discord. Não incentivo o uso do aplicativo para burlar sistemas de moderação ou contornar restrições legais e de plataforma.
