@@ -3,6 +3,7 @@ package main
 import (
 	"errors"
 	"fmt"
+	"net/http"
 	"testing"
 
 	"protonvpn-wg-confgen/internal/auth"
@@ -70,5 +71,43 @@ func TestJSONErrorResponsePreservesWrappedCertificateChallenge(t *testing.T) {
 	}
 	if response["captchaUrl"] != "https://vpn-api.proton.me/core/v4/captcha?Token=synthetic" {
 		t.Fatalf("captchaUrl = %v", response["captchaUrl"])
+	}
+}
+
+func TestJSONErrorResponseClassifiesInvalidSession(t *testing.T) {
+	tests := []struct {
+		name string
+		err  error
+	}{
+		{name: "session invalid", err: &auth.SessionInvalidError{StatusCode: http.StatusUnauthorized}},
+		{name: "protocol unauthorized", err: &auth.ProtocolError{Operation: "session verification", StatusCode: http.StatusUnauthorized}},
+		{name: "protocol forbidden", err: &auth.ProtocolError{Operation: "session verification", StatusCode: http.StatusForbidden}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			response := jsonErrorResponse(tt.err)
+			if response["code"] != "INVALID_SESSION" || response["retryable"] != false {
+				t.Fatalf("response = %v; want INVALID_SESSION retryable=false", response)
+			}
+		})
+	}
+}
+
+func TestJSONErrorResponseKeepsNonAuthProtocolErrorsUncoded(t *testing.T) {
+	response := jsonErrorResponse(&auth.ProtocolError{Operation: "session verification", StatusCode: http.StatusUnprocessableEntity})
+	if _, ok := response["code"]; ok {
+		t.Fatalf("response = %v; want no code for a non-auth protocol failure", response)
+	}
+}
+
+func TestJSONErrorResponseClassifiesConfigurationAndLegacyAuthErrors(t *testing.T) {
+	response := jsonErrorResponse(&vpn.APIError{Operation: "server list", Code: 8002})
+	if response["code"] != "CONFIGURATION_ERROR" || response["retryable"] != false {
+		t.Fatalf("APIError response = %v; want CONFIGURATION_ERROR retryable=false", response)
+	}
+
+	response = jsonErrorResponse(auth.NewError(10002))
+	if response["code"] != "INVALID_CREDENTIALS" || response["retryable"] != false {
+		t.Fatalf("auth.Error response = %v; want INVALID_CREDENTIALS retryable=false", response)
 	}
 }

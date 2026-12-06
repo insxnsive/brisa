@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
 	"os"
 	"path/filepath"
 	"slices"
@@ -55,6 +56,17 @@ func jsonErrorResponse(err error) map[string]any {
 		response["retryable"] = false
 		return response
 	}
+	if auth.IsSessionInvalid(err) {
+		response["code"] = "INVALID_SESSION"
+		response["retryable"] = false
+		return response
+	}
+	var protocolErr *auth.ProtocolError
+	if errors.As(err, &protocolErr) && (protocolErr.StatusCode == http.StatusUnauthorized || protocolErr.StatusCode == http.StatusForbidden) {
+		response["code"] = "INVALID_SESSION"
+		response["retryable"] = false
+		return response
+	}
 	var countryErr *vpn.CountryUnavailableError
 	if errors.As(err, &countryErr) {
 		response["code"] = "COUNTRY_UNAVAILABLE"
@@ -93,6 +105,18 @@ func jsonErrorResponse(err error) map[string]any {
 	if auth.IsTemporarySessionError(err) {
 		response["code"] = "NETWORK_ERROR"
 		response["retryable"] = true
+	}
+	var vpnErr *vpn.APIError
+	if errors.As(err, &vpnErr) {
+		response["code"] = "CONFIGURATION_ERROR"
+		response["retryable"] = false
+		return response
+	}
+	var authErr auth.Error
+	if errors.As(err, &authErr) {
+		response["code"] = "INVALID_CREDENTIALS"
+		response["retryable"] = false
+		return response
 	}
 	return response
 }

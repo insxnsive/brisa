@@ -3,6 +3,7 @@ package auth
 import (
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"testing"
 
@@ -136,5 +137,107 @@ func TestHumanVerificationErrorSelectsOfferedMethod(t *testing.T) {
 				t.Fatalf("unsupported method error is unclear: %q", hv.Message)
 			}
 		})
+	}
+}
+
+func TestGetAuthInfoSendsHumanVerificationAndMaps9001(t *testing.T) {
+	apiServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if got := r.Header.Get("x-pm-human-verification-token"); got != "solved-token" {
+			t.Errorf("human verification token header = %q, want solved-token", got)
+		}
+		if got := r.Header.Get("x-pm-human-verification-token-type"); got != "captcha" {
+			t.Errorf("human verification type header = %q, want captcha", got)
+		}
+		w.WriteHeader(http.StatusUnprocessableEntity)
+		_, _ = w.Write([]byte(`{"Code":9001,"Details":{"HumanVerificationToken":"challenge","HumanVerificationMethods":["captcha"]}}`))
+	}))
+	defer apiServer.Close()
+
+	client := NewClient(&config.Config{APIURL: apiServer.URL, Username: "synthetic@example.com", HVToken: "solved-token"})
+	_, err := client.getAuthInfoContext(t.Context())
+	hv, ok := err.(HumanVerificationError)
+	if !ok {
+		t.Fatalf("getAuthInfoContext() error = %T %v; want HumanVerificationError", err, err)
+	}
+	if hv.Code != "CAPTCHA_INVALID" || !strings.Contains(hv.CaptchaURL, "Token=challenge") {
+		t.Fatalf("challenge = %+v; want CAPTCHA_INVALID for the replayed challenge", hv)
+	}
+}
+
+func TestEnsurePasswordNeverReadsStdinInJSONMode(t *testing.T) {
+	tests := []struct {
+		name      string
+		loginOnly bool
+		check     func(error) bool
+	}{
+		{name: "login only", loginOnly: true, check: IsInvalidCredentials},
+		{name: "non login", loginOnly: false, check: IsSessionInvalid},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			client := NewClient(&config.Config{JSONOutput: true, LoginOnly: tt.loginOnly})
+			err := client.ensurePassword()
+			if err == nil || !tt.check(err) {
+				t.Fatalf("ensurePassword() error = %T %v; want typed failure", err, err)
+			}
+		})
+	}
+}
+
+func TestEnsurePasswordNeverReadsPipedStdin(t *testing.T) {
+	original := os.Stdin
+	reader, writer, err := os.Pipe()
+	if err != nil {
+		t.Fatalf("os.Pipe() error = %v", err)
+	}
+	os.Stdin = reader
+	defer func() {
+		os.Stdin = original
+		_ = reader.Close()
+		_ = writer.Close()
+	}()
+
+	client := NewClient(&config.Config{LoginOnly: false})
+	if err := client.ensurePassword(); !IsSessionInvalid(err) {
+		t.Fatalf("ensurePassword() error = %T %v; want SessionInvalidError", err, err)
+	}
+}
+
+func TestEnsureUsernameNeverReadsStdinInJSONMode(t *testing.T) {
+	tests := []struct {
+		name      string
+		loginOnly bool
+		check     func(error) bool
+	}{
+		{name: "login only", loginOnly: true, check: IsInvalidCredentials},
+		{name: "non login", loginOnly: false, check: IsSessionInvalid},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			client := NewClient(&config.Config{JSONOutput: true, LoginOnly: tt.loginOnly})
+			err := client.ensureUsername()
+			if err == nil || !tt.check(err) {
+				t.Fatalf("ensureUsername() error = %T %v; want typed failure", err, err)
+			}
+		})
+	}
+}
+
+func TestEnsureUsernameNeverReadsPipedStdin(t *testing.T) {
+	original := os.Stdin
+	reader, writer, err := os.Pipe()
+	if err != nil {
+		t.Fatalf("os.Pipe() error = %v", err)
+	}
+	os.Stdin = reader
+	defer func() {
+		os.Stdin = original
+		_ = reader.Close()
+		_ = writer.Close()
+	}()
+
+	client := NewClient(&config.Config{LoginOnly: false})
+	if err := client.ensureUsername(); !IsSessionInvalid(err) {
+		t.Fatalf("ensureUsername() error = %T %v; want SessionInvalidError", err, err)
 	}
 }
