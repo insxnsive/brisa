@@ -1,5 +1,11 @@
 # Changes
 
+## 1.0.5
+
+- When Proton rejects the built-in client version with code 5001, 5003, or 5005, Brisa fetches the current Linux client version from upstream, retries the request, and caches the new version only after Proton accepts it. If a cached version is later rejected, Brisa deletes the cache and falls back to the built-in version. Release builds also stamp the current upstream client version into the helper when packaged.
+- Proton verification challenges during sign-in setup, expired sessions, and VPN API errors now report their real error codes instead of showing the generic failure dialog.
+- Legacy profile migration now runs through the packaged Brisa storage command using typed Windows service and process checks, so Windows accounts with non-ASCII temp paths no longer fail startup and WireSock profiles only migrate when no WireSock tunnel is active.
+
 ## 1.0.4
 
 - A backend crash or a timed-out tunnel check no longer disables Home or traps Exit. Brisa asks once, says a tunnel may still be active, and keeps the update apply off.
