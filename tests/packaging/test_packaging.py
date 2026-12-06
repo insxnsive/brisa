@@ -4,8 +4,11 @@ from pathlib import Path
 import re
 import tempfile
 import unittest
+import urllib.request
+from unittest.mock import patch
 
 SCRIPT = Path(__file__).resolve().parents[2] / 'packaging/package.py'
+API_GO = Path('tools/proton-confgen/internal/constants/api.go')
 
 # SHA-256 digests of private account identifiers (32 hex characters each). The identifiers themselves
 # never appear in this repository, not even split into pieces: any 32 hex character token found in a
@@ -193,6 +196,110 @@ class PackagingTests(unittest.TestCase):
         # The configured digests are three well formed SHA-256 values, and no file holds a matching token.
         self.assertEqual(len(FORBIDDEN_ID_DIGESTS), 3)
         self.assertTrue(all(re.fullmatch(r'[0-9a-f]{64}', d) for d in FORBIDDEN_ID_DIGESTS))
+
+
+class ProtonClientVersionTests(unittest.TestCase):
+    """Build-time Proton client version resolution against a fixed api.go baseline."""
+
+    @classmethod
+    def setUpClass(cls):
+        spec = importlib.util.spec_from_file_location('native_package_proton', SCRIPT)
+        cls.package = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(cls.package)
+
+    def make_repo(self, folder, version='6.1.2'):
+        root = Path(folder)
+        target = root / API_GO
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(f'package constants\n\nvar ClientVersion = "{version}"\n', encoding='utf-8')
+        return root
+
+    def test_default_client_version_reads_api_go_and_rejects_invalid_text(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = self.make_repo(folder)
+            self.assertEqual(self.package.default_proton_client_version(root), '6.1.2')
+            (root / API_GO).write_text('package constants\n\nvar ClientVersion = "6.3.0; rm -rf /"\n', encoding='utf-8')
+            with self.assertRaises(ValueError):
+                self.package.default_proton_client_version(root)
+            (root / API_GO).unlink()
+            with self.assertRaises(ValueError):
+                self.package.default_proton_client_version(root)
+
+    def test_parse_versions_yml_returns_highest_numeric_release(self):
+        text = '\n'.join([
+            '---',
+            'version: 4.17.2',
+            'version: 6.2.0',
+            'version: 6.10.0',
+            'version: 6.3.0-beta.1',
+            'version: 6.2.0;rm -rf /',
+        ])
+        self.assertEqual(self.package.parse_proton_versions_yml(text), '6.10.0')
+        self.assertIsNone(self.package.parse_proton_versions_yml('version: 6.3.0-beta.1\n'))
+        self.assertIsNone(self.package.parse_proton_versions_yml(''))
+
+    def test_resolve_upgrades_only_to_a_newer_release_over_https(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = self.make_repo(folder)
+            calls = []
+
+            def fetcher(url, timeout):
+                calls.append((url, timeout))
+                return 'version: 4.17.2\nversion: 6.3.0\n'
+
+            self.assertEqual(self.package.resolve_proton_client_version(root, fetcher=fetcher), '6.3.0')
+            self.assertEqual(len(calls), 1)
+            self.assertTrue(calls[0][0].startswith('https://'))
+            self.assertEqual(calls[0][1], 3)
+
+    def test_resolve_keeps_baseline_for_downgrade_malformed_and_network_failure(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = self.make_repo(folder)
+            for payload in ('version: 4.17.2\n', 'version: 6.3.0;rm -rf /\n',
+                            'version: 6.3.0-beta.1\n', 'not yaml at all'):
+                self.assertEqual(
+                    self.package.resolve_proton_client_version(root, fetcher=lambda _url, _timeout, p=payload: p),
+                    '6.1.2',
+                    payload,
+                )
+
+            def offline(_url, _timeout):
+                raise OSError('network is unreachable')
+
+            self.assertEqual(self.package.resolve_proton_client_version(root, fetcher=offline), '6.1.2')
+
+    def test_resolve_uses_urlopen_for_https_and_never_plain_http(self):
+        class Response:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *exc):
+                return False
+
+            def read(self):
+                return b'version: 6.4.0\n'
+
+        with tempfile.TemporaryDirectory() as folder:
+            root = self.make_repo(folder)
+            with patch.object(urllib.request, 'urlopen', return_value=Response()) as mocked:
+                self.assertEqual(self.package.resolve_proton_client_version(root), '6.4.0')
+                self.assertEqual(mocked.call_count, 1)
+                self.assertEqual(mocked.call_args.kwargs.get('timeout'), 3)
+            with patch.object(urllib.request, 'urlopen', return_value=Response()) as mocked:
+                self.assertEqual(
+                    self.package.resolve_proton_client_version(root, url='http://example.test/versions.yml'),
+                    '6.1.2',
+                )
+                self.assertEqual(mocked.call_count, 0)
+
+    def test_package_wires_the_resolved_version_into_the_go_build(self):
+        text = SCRIPT.read_text(encoding='utf-8')
+        self.assertIn('proton_version = resolve_proton_client_version(REPO)', text)
+        self.assertIn(
+            "'-ldflags=-s -w -X protonvpn-wg-confgen/internal/constants.ClientVersion=' + proton_version",
+            text,
+        )
+        self.assertNotIn("'-ldflags=-s -w',", text)
 
 
 if __name__ == '__main__':

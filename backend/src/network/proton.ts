@@ -9,7 +9,7 @@ import { randomUUID } from 'crypto';
 import { StringDecoder } from 'string_decoder';
 import type { RouteProbeResult } from './route-proof';
 import type { ProtonRouteMetadata } from './route-failover';
-import { APP_VERSION_UNSUPPORTED_RE, normalizeProtonCertificateFailure } from './proton-certificate';
+import { APP_VERSION_UNSUPPORTED_RE, COUNTRY_UNAVAILABLE_RE, SESSION_EXPIRED_RE, normalizeProtonCertificateFailure } from './proton-certificate';
 import type { ProtonHumanVerificationMethod } from './proton-captcha';
 import {
   ensureProtonConfgen as ensureProtonConfgenRuntime,
@@ -33,6 +33,8 @@ export type ProtonLoginErrorCode =
   | 'SESSION_PERSISTENCE'
   | 'CONFIGURATION_ERROR'
   | 'APP_VERSION_UNSUPPORTED'
+  | 'INVALID_SESSION'
+  | 'COUNTRY_UNAVAILABLE'
   | 'UNKNOWN';
 
 export interface ProtonLoginResult {
@@ -315,6 +317,8 @@ export function runConfgen(options: RunConfgenOptions): Promise<{ code: number |
 }
 
 const APP_VERSION_UNSUPPORTED_MESSAGE = 'A Proton não aceita mais esta versão do Brisa. Atualize o Brisa ou importe um arquivo .conf do WireGuard.';
+const INVALID_SESSION_MESSAGE = 'Your Proton session expired. Sign in again.';
+const COUNTRY_UNAVAILABLE_MESSAGE = 'No eligible server is available for this account and country. Choose another country or check the plan.';
 
 export function classifyProtonError(error: unknown, stderr = '', stdout = ''): { code: ProtonLoginErrorCode; message: string; retryable: boolean } {
   const raw = `${error instanceof Error ? error.message : String(error)} ${stderr} ${stdout}`.toLowerCase();
@@ -334,6 +338,10 @@ export function classifyProtonError(error: unknown, stderr = '', stdout = ''): {
       retryable: true,
     };
   }
+  // Sessão expirada ou ilegível vem antes de timeout/rede porque "error reading
+  // password" também carrega texto genérico do sistema, e nunca deve virar UNKNOWN.
+  if (SESSION_EXPIRED_RE.test(raw)) return { code: 'INVALID_SESSION', message: INVALID_SESSION_MESSAGE, retryable: false };
+  if (COUNTRY_UNAVAILABLE_RE.test(raw)) return { code: 'COUNTRY_UNAVAILABLE', message: COUNTRY_UNAVAILABLE_MESSAGE, retryable: false };
   if (/timeout|tempo limite|timed out/.test(raw)) return { code: 'TIMEOUT', message: 'O ProtonVPN demorou demais para responder. Tente novamente em alguns instantes.', retryable: true };
   if (/encontrado|not found|enoent|spawn/.test(raw)) return { code: 'MISSING_EXECUTABLE', message: 'O componente Proton não pôde ser preparado automaticamente. Verifique sua conexão e tente novamente; se persistir, envie um relatório de diagnóstico.', retryable: true };
   if (/network|connection|dns|tls|temporary|unreachable|reset/.test(raw)) return { code: 'NETWORK_ERROR', message: 'Não foi possível conectar aos servidores ProtonVPN. Verifique sua internet e tente novamente.', retryable: true };
@@ -675,6 +683,10 @@ function structuredProtonError(code: string): { message: string; retryable: bool
       };
     case 'APP_VERSION_UNSUPPORTED':
       return { message: APP_VERSION_UNSUPPORTED_MESSAGE, retryable: false };
+    case 'INVALID_SESSION':
+      return { message: INVALID_SESSION_MESSAGE, retryable: false };
+    case 'COUNTRY_UNAVAILABLE':
+      return { message: COUNTRY_UNAVAILABLE_MESSAGE, retryable: false };
     default:
       return undefined;
   }

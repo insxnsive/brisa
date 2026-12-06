@@ -2370,3 +2370,59 @@ test("legacy 5003 text matches only when structured code is absent", async () =>
   assert.equal(precedenceLogin.code, "UNKNOWN");
   assert.equal(precedenceLogin.retryable, true);
 });
+
+for (const [code, messagePattern] of [
+  ["INVALID_SESSION", /session expired/i],
+  ["COUNTRY_UNAVAILABLE", /eligible server/i],
+]) {
+  test(`structured ${code} never collapses to UNKNOWN on login`, async () => {
+    const helperShape = { success: false, code, error: "untrusted helper detail" };
+    const result = await withMockedProtonHelper(
+      { code: 1, stdout: JSON.stringify(helperShape) + "\n" },
+      installDir => loginProton(installDir, "person@example.test", "fixture-password-293"),
+    );
+    assert.equal(result.success, false);
+    assert.equal(result.code, code);
+    assert.equal(result.retryable, false);
+    assert.match(result.message, messagePattern);
+    assert.equal(JSON.stringify(result).includes("untrusted helper detail"), false);
+  });
+}
+
+const LEGACY_SESSION_LINES = [
+  "error reading password: The handle is invalid.",
+  "no saved session found",
+  "saved Proton session was rejected (HTTP 401)",
+];
+
+test("legacy session failures classify as INVALID_SESSION without leaking helper detail", async () => {
+  for (const line of LEGACY_SESSION_LINES) {
+    assert.deepEqual(
+      normalizeProtonCertificateFailure({ success: false, error: line }, line),
+      {
+        success: false,
+        code: "INVALID_SESSION",
+        error: "The Proton session expired. Sign in again.",
+        retryable: false,
+      },
+      line,
+    );
+    const classified = classifyProtonError(new Error(line), line);
+    assert.equal(classified.code, "INVALID_SESSION", line);
+    assert.equal(classified.retryable, false, line);
+    assert.equal(/handle is invalid/i.test(classified.message), false, line);
+    const login = await withMockedProtonHelper(
+      { code: 1, stderr: line },
+      installDir => loginProton(installDir, "person@example.test", "fixture-password-293"),
+    );
+    assert.equal(login.success, false, line);
+    assert.equal(login.code, "INVALID_SESSION", line);
+    assert.equal(login.retryable, false, line);
+    assert.equal(JSON.stringify(login).includes("The handle is invalid"), false, line);
+  }
+});
+
+test("a password read failure is never classified as a rejected credential", () => {
+  const classified = classifyProtonError(new Error("error reading password: The handle is invalid."));
+  assert.notEqual(classified.code, "INVALID_CREDENTIALS");
+});

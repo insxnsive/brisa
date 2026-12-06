@@ -22,10 +22,10 @@ const SAFE_FAILURE_CODES = new Set<ProtonCertificateErrorCode>([
   "COUNTRY_UNAVAILABLE",
 ]);
 
-const SESSION_EXPIRED_RE =
-  /\b(?:sess(?:a|ã)o (?:proton )?(?:expirada|inv[aá]lida)|session (?:expired|invalid)|not signed in)\b/i;
+export const SESSION_EXPIRED_RE =
+  /\b(?:sess(?:a|ã)o (?:proton )?(?:expirada|inv[aá]lida)|session (?:expired|invalid)|not signed in|no saved session found|saved proton session was rejected(?:\s*\((?:code \d+|http \d+)\))?|error reading password(?::\s*[^\r\n]*)?)\b/i;
 
-const COUNTRY_UNAVAILABLE_RE =
+export const COUNTRY_UNAVAILABLE_RE =
   /\b(?:nenhum (?:candidato|servidor)[^.]*eleg[ií]|no eligible (?:server|candidate)|no suitable servers(?: found)?(?: for countries)?|no server[^.]*available|country[^.]*(?:unavailable|not supported))\b/i;
 
 const COUNTRY_UNAVAILABLE_MESSAGE = "No eligible server is available for this account and country. Choose another country or check the plan.";
