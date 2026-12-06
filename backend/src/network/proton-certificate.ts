@@ -9,6 +9,7 @@ export type ProtonCertificateErrorCode =
   | "SESSION_PERSISTENCE"
   | "NETWORK_ERROR"
   | "TIMEOUT"
+  | "CONFIGURATION_ERROR"
   | "COUNTRY_UNAVAILABLE";
 
 const SAFE_FAILURE_CODES = new Set<ProtonCertificateErrorCode>([
@@ -19,16 +20,19 @@ const SAFE_FAILURE_CODES = new Set<ProtonCertificateErrorCode>([
   "SESSION_PERSISTENCE",
   "NETWORK_ERROR",
   "TIMEOUT",
+  "CONFIGURATION_ERROR",
   "COUNTRY_UNAVAILABLE",
 ]);
 
-const SESSION_EXPIRED_RE =
-  /\b(?:sess(?:a|ã)o (?:proton )?(?:expirada|inv[aá]lida)|session (?:expired|invalid)|not signed in)\b/i;
+export const SESSION_EXPIRED_RE =
+  /\b(?:sess(?:a|ã)o (?:proton )?(?:expirada|inv[aá]lida)|session (?:expired|invalid)|not signed in|no saved session found|saved proton session was rejected(?:\s*\((?:code \d+|http \d+)\))?|error reading password(?::\s*[^\r\n]*)?)\b/i;
 
-const COUNTRY_UNAVAILABLE_RE =
+export const COUNTRY_UNAVAILABLE_RE =
   /\b(?:nenhum (?:candidato|servidor)[^.]*eleg[ií]|no eligible (?:server|candidate)|no suitable servers(?: found)?(?: for countries)?|no server[^.]*available|country[^.]*(?:unavailable|not supported))\b/i;
 
 const COUNTRY_UNAVAILABLE_MESSAGE = "No eligible server is available for this account and country. Choose another country or check the plan.";
+
+const CONFIGURATION_ERROR_MESSAGE = "The WireGuard profile could not be generated. Try another route.";
 
 export const APP_VERSION_UNSUPPORTED_RE =
   /\b(?:authentication failed with code: 50(?:01|03|05)|proton no longer accepts this app version(?:\s*\(code 50(?:01|03|05)\))?)\b/i;
@@ -68,6 +72,14 @@ export function normalizeProtonCertificateFailure(
       success: false,
       code: "COUNTRY_UNAVAILABLE",
       error: COUNTRY_UNAVAILABLE_MESSAGE,
+      retryable: false,
+    };
+  }
+  if (fields.code === "CONFIGURATION_ERROR") {
+    return {
+      success: false,
+      code: "CONFIGURATION_ERROR",
+      error: CONFIGURATION_ERROR_MESSAGE,
       retryable: false,
     };
   }
