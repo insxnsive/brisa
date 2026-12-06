@@ -108,7 +108,9 @@ func readClientVersionCache(path string) (cachedClientVersion, bool) {
 	if err := validateCacheDirectory(filepath.Dir(path)); err != nil {
 		return cached, false
 	}
-	if err := validateCacheTarget(path); err != nil {
+	// Lstat rejects symlinks and non-regular files before they are opened.
+	lstatInfo, err := os.Lstat(path)
+	if err != nil || lstatInfo.Mode()&os.ModeSymlink != 0 || !lstatInfo.Mode().IsRegular() || lstatInfo.Size() > maxClientVersionCacheBytes {
 		return cached, false
 	}
 	file, err := os.Open(path)
@@ -116,6 +118,13 @@ func readClientVersionCache(path string) (cachedClientVersion, bool) {
 		return cached, false
 	}
 	defer func() { _ = file.Close() }()
+
+	// Re-check the opened handle: os.SameFile defeats a swap between the Lstat
+	// and the Open. The size check runs again because the file may have grown.
+	fstatInfo, err := file.Stat()
+	if err != nil || !os.SameFile(lstatInfo, fstatInfo) || !fstatInfo.Mode().IsRegular() || fstatInfo.Size() > maxClientVersionCacheBytes {
+		return cached, false
+	}
 
 	body, err := io.ReadAll(io.LimitReader(file, maxClientVersionCacheBytes+1))
 	if err != nil || len(body) > maxClientVersionCacheBytes {
@@ -183,9 +192,46 @@ func LoadCachedClientVersion(sessionFilePath string) {
 	constants.SetClientVersionIfNewer(cached.ClientVersion)
 }
 
-// RefreshClientVersionContext fetches the published versions file, adopts the
-// highest valid version when it is newer, and persists it. It returns the
-// adopted version and true only when the process-wide header changed.
+// CommitClientVersionCache persists the runtime version once Proton has
+// answered a request with it. A fetched or cached version is never written
+// before that acceptance, so a bogus versions.yml line cannot poison the next
+// start.
+func CommitClientVersionCache(sessionFilePath string) {
+	if sessionFilePath == "" {
+		return
+	}
+	current := constants.GetClientVersion()
+	if current == constants.GetCompiledClientVersion() {
+		return
+	}
+	_ = writeClientVersionCache(sessionFilePath, current)
+}
+
+// DeleteClientVersionCache removes a poisonable cache entry without following
+// symlinks or touching anything outside the validated session directory.
+func DeleteClientVersionCache(sessionFilePath string) {
+	if sessionFilePath == "" {
+		return
+	}
+	path := clientVersionCachePath(sessionFilePath)
+	if err := validateCacheDirectory(filepath.Dir(path)); err != nil {
+		return
+	}
+	info, err := os.Lstat(path)
+	if err != nil {
+		return
+	}
+	if info.Mode()&os.ModeSymlink == 0 && !info.Mode().IsRegular() {
+		return
+	}
+	_ = os.Remove(path)
+}
+
+// RefreshClientVersionContext fetches the published versions file and adopts
+// the highest valid version when it is newer. Caching is separate so only a
+// version Proton has accepted is persisted; see CommitClientVersionCache. It
+// returns the adopted version and true only when the process-wide header
+// changed.
 func RefreshClientVersionContext(ctx context.Context, httpClient *http.Client, apiURL, sessionFilePath string) (string, bool) {
 	target := effectiveVersionsURL(apiURL)
 	if target == "" {
@@ -230,9 +276,6 @@ func RefreshClientVersionContext(ctx context.Context, httpClient *http.Client, a
 	if !constants.SetClientVersionIfNewer(best) {
 		return "", false
 	}
-	if sessionFilePath != "" {
-		_ = writeClientVersionCache(sessionFilePath, best)
-	}
 	return best, true
 }
 
@@ -247,6 +290,7 @@ func isLoopbackHost(host string) bool {
 // highestVersion extracts the highest strict X.Y.Z value from the
 // "version: X.Y.Z" lines that the upstream versions file publishes.
 func highestVersion(body string) string {
+	compiledMajor, _, _, compiledOK := constants.ParseSemver(constants.GetCompiledClientVersion())
 	best := ""
 	for _, line := range strings.Split(body, "\n") {
 		trimmed := strings.TrimSpace(line)
@@ -254,7 +298,13 @@ func highestVersion(body string) string {
 			continue
 		}
 		candidate := strings.Trim(strings.TrimSpace(strings.TrimPrefix(trimmed, "version:")), `"'`)
-		if _, _, _, ok := constants.ParseSemver(candidate); !ok {
+		candidateMajor, _, _, ok := constants.ParseSemver(candidate)
+		if !ok {
+			continue
+		}
+		// Ignore an implausible major jump here as well. Otherwise one bogus
+		// line would shadow a valid same-generation update sitting next to it.
+		if compiledOK && candidateMajor > compiledMajor+1 {
 			continue
 		}
 		if best == "" {

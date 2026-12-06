@@ -106,6 +106,18 @@ func jsonErrorResponse(err error) map[string]any {
 		response["code"] = "NETWORK_ERROR"
 		response["retryable"] = true
 	}
+	var vpnErr *vpn.APIError
+	if errors.As(err, &vpnErr) {
+		response["code"] = "CONFIGURATION_ERROR"
+		response["retryable"] = false
+		return response
+	}
+	var authErr auth.Error
+	if errors.As(err, &authErr) {
+		response["code"] = "INVALID_CREDENTIALS"
+		response["retryable"] = false
+		return response
+	}
 	return response
 }
 

@@ -46,6 +46,43 @@ func (c *Client) doJSONWithStatus(method, url string, body, out any, humanVerifi
 	return api.DoWithStatus(c.httpClient, req, out)
 }
 
+// APIError is a typed Proton business-code failure. Its message stays
+// identical to the historical wording and never includes server prose.
+type APIError struct {
+	Operation string
+	Code      int
+}
+
+func (e *APIError) Error() string {
+	if e == nil {
+		return "Proton API request failed"
+	}
+	switch e.Operation {
+	case "certificate request":
+		return fmt.Sprintf("certificate request failed, code: %d", e.Code)
+	case "server list":
+		return fmt.Sprintf("API returned error code: %d", e.Code)
+	case "account plan request":
+		return fmt.Sprintf("account plan request failed, code: %d", e.Code)
+	case "list certificates":
+		return fmt.Sprintf("list certificates failed, code: %d", e.Code)
+	default:
+		return fmt.Sprintf("Proton %s failed, code: %d", e.Operation, e.Code)
+	}
+}
+
+// commitAcceptedVersion persists the runtime version only after Proton
+// answered with it, never on a transport failure or a version rejection.
+func (c *Client) commitAcceptedVersion() {
+	if c.config.SessionFile == "" {
+		return
+	}
+	if constants.GetClientVersion() == constants.GetCompiledClientVersion() {
+		return
+	}
+	auth.CommitClientVersionCache(c.config.SessionFile)
+}
+
 // doVPNRequestOnce performs one authenticated request and decodes the response.
 func (c *Client) doVPNRequestOnce(ctx context.Context, method, url string, body, out any) (int, error) {
 	req, err := api.NewRequest(method, url, body, c.session)
@@ -94,19 +131,37 @@ func resetVPNResponse(out any) {
 // become invalid-session errors, and any other non-2xx status becomes a
 // protocol error, so callers never see an untyped UNKNOWN.
 func (c *Client) doVPNJSON(ctx context.Context, method, url string, body, out any, operation string) error {
-	status, err := c.doVPNRequestOnce(ctx, method, url, body, out)
+	doOnce := func() (int, error) {
+		return c.doVPNRequestOnce(ctx, method, url, body, out)
+	}
+
+	status, err := doOnce()
 	if err == nil && auth.IsAppVersionCode(responseCode(out)) {
 		if _, healed := auth.RefreshClientVersionContext(ctx, c.httpClient, c.config.APIURL, c.config.SessionFile); healed {
 			resetVPNResponse(out)
-			status, err = c.doVPNRequestOnce(ctx, method, url, body, out)
+			status, err = doOnce()
 		}
 	}
 	if err != nil {
 		return &auth.TemporarySessionError{Err: err, Operation: operation}
 	}
-	if code := responseCode(out); auth.IsAppVersionCode(code) {
-		return &auth.AppVersionError{Code: code}
+	code := responseCode(out)
+	if auth.IsAppVersionCode(code) {
+		if constants.GetClientVersion() != constants.GetCompiledClientVersion() {
+			auth.DeleteClientVersionCache(c.config.SessionFile)
+			constants.ResetToCompiledClientVersion()
+			resetVPNResponse(out)
+			status, err = doOnce()
+			if err != nil {
+				return &auth.TemporarySessionError{Err: err, Operation: operation}
+			}
+			code = responseCode(out)
+		}
+		if auth.IsAppVersionCode(code) {
+			return &auth.AppVersionError{Code: code}
+		}
 	}
+	c.commitAcceptedVersion()
 	switch {
 	case status == http.StatusUnauthorized || status == http.StatusForbidden:
 		return &auth.SessionInvalidError{StatusCode: status}
@@ -115,8 +170,8 @@ func (c *Client) doVPNJSON(ctx context.Context, method, url string, body, out an
 	case status < 200 || status >= 300:
 		return &auth.ProtocolError{Operation: operation, StatusCode: status}
 	}
-	if code := responseCode(out); code != 0 && !constants.IsSuccessCode(code) {
-		return &auth.ProtocolError{Operation: operation, StatusCode: status}
+	if code != 0 && !constants.IsSuccessCode(code) {
+		return &APIError{Operation: operation, Code: code}
 	}
 	return nil
 }
@@ -137,10 +192,20 @@ func (c *Client) requestCertificate(certReq map[string]any) (*api.VPNInfo, error
 				return nil, &auth.TemporarySessionError{Err: err, Operation: "certificate request"}
 			}
 		}
+		if auth.IsAppVersionCode(vpnInfo.Code) && constants.GetClientVersion() != constants.GetCompiledClientVersion() {
+			auth.DeleteClientVersionCache(c.config.SessionFile)
+			constants.ResetToCompiledClientVersion()
+			vpnInfo = api.VPNInfo{}
+			status, err = c.doJSONWithStatus(http.MethodPost, c.config.APIURL+constants.CertificatePath, certReq, &vpnInfo, true)
+			if err != nil {
+				return nil, &auth.TemporarySessionError{Err: err, Operation: "certificate request"}
+			}
+		}
 		if auth.IsAppVersionCode(vpnInfo.Code) {
 			return nil, &auth.AppVersionError{Code: vpnInfo.Code}
 		}
 	}
+	c.commitAcceptedVersion()
 	if vpnInfo.Code == auth.CodeCaptchaRequired {
 		return nil, auth.NewHumanVerificationError(vpnInfo.Details, c.config.APIURL, c.config.HVToken != "")
 	}
@@ -152,7 +217,7 @@ func (c *Client) requestCertificate(certReq map[string]any) (*api.VPNInfo, error
 	}
 
 	if !constants.IsSuccessCode(vpnInfo.Code) {
-		return nil, fmt.Errorf("certificate request failed, code: %d", vpnInfo.Code)
+		return nil, &APIError{Operation: "certificate request", Code: vpnInfo.Code}
 	}
 
 	return &vpnInfo, nil
@@ -254,7 +319,7 @@ func (c *Client) ListCertificates() ([]api.VPNCertificate, error) {
 		}
 
 		var page api.CertListResponse
-		if err := c.doVPNJSON(context.Background(), http.MethodGet, u, nil, &page, "certificate list"); err != nil {
+		if err := c.doVPNJSON(context.Background(), http.MethodGet, u, nil, &page, "list certificates"); err != nil {
 			return nil, err
 		}
 

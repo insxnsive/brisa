@@ -86,13 +86,53 @@ func TestSetClientVersionIfNewerRejectsDowngradesAndInvalidValues(t *testing.T) 
 
 func TestSetClientVersionForTestingRestores(t *testing.T) {
 	before := GetClientVersion()
+	beforeCompiled := GetCompiledClientVersion()
 	restore := SetClientVersionForTesting("7.0.0")
 	if got := GetClientVersion(); got != "7.0.0" {
 		t.Fatalf("GetClientVersion() = %q; want 7.0.0", got)
 	}
+	if got := GetCompiledClientVersion(); got != beforeCompiled {
+		t.Fatalf("GetCompiledClientVersion() = %q during test; want unchanged %q", got, beforeCompiled)
+	}
 	restore()
 	if got := GetClientVersion(); got != before {
 		t.Fatalf("GetClientVersion() after restore = %q; want %q", got, before)
+	}
+	if got := GetCompiledClientVersion(); got != beforeCompiled {
+		t.Fatalf("GetCompiledClientVersion() after restore = %q; want %q", got, beforeCompiled)
+	}
+}
+
+func TestCompiledBaselineAndRollback(t *testing.T) {
+	compiled := GetCompiledClientVersion()
+	restore := SetClientVersionForTesting(compiled)
+	defer restore()
+
+	if !SetClientVersionIfNewer("6.3.0") {
+		t.Fatal("SetClientVersionIfNewer(6.3.0) = false; want true")
+	}
+	if !ResetToCompiledClientVersion() {
+		t.Fatal("ResetToCompiledClientVersion() = false; want true")
+	}
+	if got := GetClientVersion(); got != compiled {
+		t.Fatalf("GetClientVersion() after reset = %q; want compiled %q", got, compiled)
+	}
+	if ResetToCompiledClientVersion() {
+		t.Fatal("ResetToCompiledClientVersion() at baseline = true; want false")
+	}
+}
+
+func TestSetClientVersionIfNewerRejectsAnomalousMajorJump(t *testing.T) {
+	restore := SetClientVersionForTesting("6.2.0")
+	defer restore()
+
+	for _, candidate := range []string{"8.0.0", "9.9.9"} {
+		if SetClientVersionIfNewer(candidate) {
+			t.Fatalf("SetClientVersionIfNewer(%q) = true; anomalous major jump must be rejected", candidate)
+		}
+	}
+	if !SetClientVersionIfNewer("7.0.0") {
+		t.Fatal("SetClientVersionIfNewer(7.0.0) = false; one major step is allowed")
 	}
 }
 

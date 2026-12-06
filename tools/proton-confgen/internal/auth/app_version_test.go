@@ -296,7 +296,7 @@ func TestEffectiveVersionsURL(t *testing.T) {
 	}
 }
 
-func TestRefreshClientVersionContextAdoptsNewerAndCaches(t *testing.T) {
+func TestRefreshClientVersionContextDefersCachingUntilCommit(t *testing.T) {
 	restoreVersion := constants.SetClientVersionForTesting("6.2.0")
 	defer restoreVersion()
 
@@ -316,9 +316,14 @@ func TestRefreshClientVersionContextAdoptsNewerAndCaches(t *testing.T) {
 	if constants.GetClientVersion() != "6.2.9" {
 		t.Fatalf("version = %q; want 6.2.9", constants.GetClientVersion())
 	}
-	cached, err := os.ReadFile(filepath.Join(root, "proton-client-version.json"))
+	cachePath := filepath.Join(root, "proton-client-version.json")
+	if _, err := os.Stat(cachePath); !os.IsNotExist(err) {
+		t.Fatalf("RefreshClientVersionContext wrote the cache before Proton accepted the version: %v", err)
+	}
+	CommitClientVersionCache(sessionFile)
+	cached, err := os.ReadFile(cachePath)
 	if err != nil {
-		t.Fatalf("cache file error = %v", err)
+		t.Fatalf("cache file error after commit = %v", err)
 	}
 	if !strings.Contains(string(cached), "6.2.9") {
 		t.Fatalf("cache file = %s; want adopted version", cached)
@@ -326,6 +331,59 @@ func TestRefreshClientVersionContextAdoptsNewerAndCaches(t *testing.T) {
 
 	if again, healedAgain := RefreshClientVersionContext(context.Background(), versions.Client(), "http://127.0.0.1:12345", sessionFile); healedAgain || again != "" {
 		t.Fatalf("second refresh = %q, %v; want no adoption", again, healedAgain)
+	}
+}
+
+func TestHighestVersionIgnoresAnomalousMajor(t *testing.T) {
+	if got := highestVersion("version: 6.3.0\nversion: 9.9.9\n"); got != "6.3.0" {
+		t.Fatalf("highestVersion() = %q; want 6.3.0", got)
+	}
+}
+
+func TestRollbackDeletesPoisonedCacheAndRetriesCompiledBaseline(t *testing.T) {
+	restoreVersion := constants.SetClientVersionForTesting("6.2.0")
+	defer restoreVersion()
+
+	root := t.TempDir()
+	sessionFile := filepath.Join(root, "proton-session.json")
+	cachePath := filepath.Join(root, "proton-client-version.json")
+	if err := os.WriteFile(cachePath, []byte(`{"clientVersion":"6.9.0","updatedAt":"2026-12-06T00:00:00Z"}`), 0o600); err != nil {
+		t.Fatalf("WriteFile() error = %v", err)
+	}
+
+	apiServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !strings.Contains(r.Header.Get("x-pm-appversion"), "@6.2.0+") {
+			w.WriteHeader(http.StatusUnprocessableEntity)
+			_, _ = fmt.Fprint(w, `{"Code":5003}`)
+			return
+		}
+		_, _ = fmt.Fprint(w, `{"Code":1000,"Version":1,"Modulus":"bW9k","ServerEphemeral":"ZXBo","Salt":"c2FsdA==","SRPSession":"c3Jw"}`)
+	}))
+	defer apiServer.Close()
+
+	versions := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = fmt.Fprint(w, "version: 6.9.0\n")
+	}))
+	defer versions.Close()
+	restoreURL := SetVersionsURLForTesting(versions.URL)
+	defer restoreURL()
+
+	client := NewClient(&config.Config{
+		APIURL:      apiServer.URL,
+		Username:    "synthetic@example.com",
+		SessionFile: sessionFile,
+	})
+	if got := constants.GetClientVersion(); got != "6.9.0" {
+		t.Fatalf("cached version was not adopted: %q", got)
+	}
+	if _, err := client.getAuthInfoContext(context.Background()); err != nil {
+		t.Fatalf("getAuthInfoContext() error = %v; want compiled baseline retry to succeed", err)
+	}
+	if _, err := os.Stat(cachePath); !os.IsNotExist(err) {
+		t.Fatalf("poisoned cache still present after rollback: %v", err)
+	}
+	if got := constants.GetClientVersion(); got != constants.GetCompiledClientVersion() {
+		t.Fatalf("version = %q; want compiled baseline %q", got, constants.GetCompiledClientVersion())
 	}
 }
 
@@ -337,7 +395,7 @@ func TestAuthInfoSelfHealsRetiredAppVersion(t *testing.T) {
 	apiServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		header := r.Header.Get("x-pm-appversion")
 		headers = append(headers, header)
-		if !strings.Contains(header, "@9.9.9+") {
+		if !strings.Contains(header, "@6.9.0+") {
 			w.WriteHeader(http.StatusUnprocessableEntity)
 			_, _ = fmt.Fprint(w, `{"Code":5003}`)
 			return
@@ -347,7 +405,7 @@ func TestAuthInfoSelfHealsRetiredAppVersion(t *testing.T) {
 	defer apiServer.Close()
 
 	versions := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		_, _ = fmt.Fprint(w, "version: 9.9.9\n")
+		_, _ = fmt.Fprint(w, "version: 6.9.0\n")
 	}))
 	defer versions.Close()
 	restoreURL := SetVersionsURLForTesting(versions.URL)
@@ -361,7 +419,7 @@ func TestAuthInfoSelfHealsRetiredAppVersion(t *testing.T) {
 	if _, err := client.getAuthInfoContext(context.Background()); err != nil {
 		t.Fatalf("getAuthInfoContext() error = %v", err)
 	}
-	if len(headers) != 2 || !strings.Contains(headers[1], "@9.9.9+") {
+	if len(headers) != 2 || !strings.Contains(headers[1], "@6.9.0+") {
 		t.Fatalf("app version headers = %v; want one retry with the refreshed version", headers)
 	}
 }
@@ -377,7 +435,7 @@ func TestCheckSessionSelfHealsRetiredAppVersion(t *testing.T) {
 	}
 
 	apiServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if !strings.Contains(r.Header.Get("x-pm-appversion"), "@9.9.9+") {
+		if !strings.Contains(r.Header.Get("x-pm-appversion"), "@6.9.0+") {
 			w.WriteHeader(http.StatusUnprocessableEntity)
 			_, _ = fmt.Fprint(w, `{"Code":5003}`)
 			return
@@ -387,7 +445,7 @@ func TestCheckSessionSelfHealsRetiredAppVersion(t *testing.T) {
 	defer apiServer.Close()
 
 	versions := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		_, _ = fmt.Fprint(w, "version: 9.9.9\n")
+		_, _ = fmt.Fprint(w, "version: 6.9.0\n")
 	}))
 	defer versions.Close()
 	restoreURL := SetVersionsURLForTesting(versions.URL)
@@ -416,7 +474,7 @@ func TestRefreshSessionSelfHealsRetiredAppVersion(t *testing.T) {
 	}
 
 	apiServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if !strings.Contains(r.Header.Get("x-pm-appversion"), "@9.9.9+") {
+		if !strings.Contains(r.Header.Get("x-pm-appversion"), "@6.9.0+") {
 			w.WriteHeader(http.StatusUnprocessableEntity)
 			_, _ = fmt.Fprint(w, `{"Code":5003}`)
 			return
@@ -426,7 +484,7 @@ func TestRefreshSessionSelfHealsRetiredAppVersion(t *testing.T) {
 	defer apiServer.Close()
 
 	versions := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		_, _ = fmt.Fprint(w, "version: 9.9.9\n")
+		_, _ = fmt.Fprint(w, "version: 6.9.0\n")
 	}))
 	defer versions.Close()
 	restoreURL := SetVersionsURLForTesting(versions.URL)

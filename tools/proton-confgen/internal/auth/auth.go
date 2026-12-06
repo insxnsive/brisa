@@ -114,53 +114,112 @@ func isTemporaryHTTPStatus(status int) bool {
 		status >= 500
 }
 
+// serverAnswered reports whether Proton answered the request, even with a
+// business error. A transport failure or an app-version rejection is not proof
+// that the version was accepted.
+func serverAnswered(err error) bool {
+	if err == nil {
+		return true
+	}
+	if IsAppVersionError(err) || IsTemporarySessionError(err) {
+		return false
+	}
+	return !errors.Is(err, context.Canceled) && !errors.Is(err, context.DeadlineExceeded)
+}
+
+// commitAcceptedVersion persists a runtime version only after Proton answered
+// a request with it. A version that was merely fetched or loaded stays uncached
+// until then, so a bogus mirror line cannot poison the next start.
+func (c *Client) commitAcceptedVersion(err error) {
+	if !serverAnswered(err) {
+		return
+	}
+	if constants.GetClientVersion() == constants.GetCompiledClientVersion() {
+		return
+	}
+	CommitClientVersionCache(c.config.SessionFile)
+}
+
 // doAuthWithVersionRetry performs one authentication request. If Proton rejects
-// the app version, it refreshes the published version once and rebuilds the
-// request with the new headers before retrying. build must construct a fresh
-// request on every call so the refreshed headers are actually sent.
+// the app version, it refreshes the published version and retries once. A
+// version that Proton still rejects is deleted, the compiled baseline is
+// restored, and the request is retried one final time.
 func (c *Client) doAuthWithVersionRetry(ctx context.Context, build func() (*http.Request, error), operation string, out any) (int, error) {
-	req, err := build()
-	if err != nil {
-		return 0, err
+	doOnce := func() (int, error) {
+		req, err := build()
+		if err != nil {
+			return 0, err
+		}
+		return doAuthJSON(ctx, c.httpClient, req, operation, out)
 	}
-	status, err := doAuthJSON(ctx, c.httpClient, req, operation, out)
+
+	status, err := doOnce()
 	if err == nil || !IsAppVersionError(err) {
+		c.commitAcceptedVersion(err)
 		return status, err
 	}
-	if _, healed := RefreshClientVersionContext(ctx, c.httpClient, c.config.APIURL, c.config.SessionFile); !healed {
-		return status, err
+	lastStatus, lastErr := status, err
+	if _, healed := RefreshClientVersionContext(ctx, c.httpClient, c.config.APIURL, c.config.SessionFile); healed {
+		lastStatus, lastErr = doOnce()
+		if lastErr == nil || !IsAppVersionError(lastErr) {
+			c.commitAcceptedVersion(lastErr)
+			return lastStatus, lastErr
+		}
 	}
-	req, err = build()
-	if err != nil {
-		return 0, err
+	if constants.GetClientVersion() != constants.GetCompiledClientVersion() {
+		DeleteClientVersionCache(c.config.SessionFile)
+		constants.ResetToCompiledClientVersion()
+		return doOnce()
 	}
-	return doAuthJSON(ctx, c.httpClient, req, operation, out)
+	return lastStatus, lastErr
 }
 
 // verifySessionWithVersionRetry retries a session check once after adopting a
-// newer client version. A permanent rejection still reaches the caller.
+// newer client version, then falls back to the compiled baseline.
 func (c *Client) verifySessionWithVersionRetry(ctx context.Context, session *api.Session) (bool, error) {
 	valid, err := VerifySessionStatusContext(ctx, c.httpClient, c.config.APIURL, session)
 	if err == nil || !IsAppVersionError(err) {
+		c.commitAcceptedVersion(err)
 		return valid, err
 	}
-	if _, healed := RefreshClientVersionContext(ctx, c.httpClient, c.config.APIURL, c.config.SessionFile); !healed {
-		return valid, err
+	lastValid, lastErr := valid, err
+	if _, healed := RefreshClientVersionContext(ctx, c.httpClient, c.config.APIURL, c.config.SessionFile); healed {
+		lastValid, lastErr = VerifySessionStatusContext(ctx, c.httpClient, c.config.APIURL, session)
+		if lastErr == nil || !IsAppVersionError(lastErr) {
+			c.commitAcceptedVersion(lastErr)
+			return lastValid, lastErr
+		}
 	}
-	return VerifySessionStatusContext(ctx, c.httpClient, c.config.APIURL, session)
+	if constants.GetClientVersion() != constants.GetCompiledClientVersion() {
+		DeleteClientVersionCache(c.config.SessionFile)
+		constants.ResetToCompiledClientVersion()
+		return VerifySessionStatusContext(ctx, c.httpClient, c.config.APIURL, session)
+	}
+	return lastValid, lastErr
 }
 
 // refreshSessionWithVersionRetry retries a token refresh once after adopting a
-// newer client version. A permanent rejection still reaches the caller.
+// newer client version, then falls back to the compiled baseline.
 func (c *Client) refreshSessionWithVersionRetry(ctx context.Context, session *api.Session) (*api.Session, error) {
 	refreshed, err := RefreshSessionContext(ctx, c.httpClient, c.config.APIURL, session)
 	if err == nil || !IsAppVersionError(err) {
+		c.commitAcceptedVersion(err)
 		return refreshed, err
 	}
-	if _, healed := RefreshClientVersionContext(ctx, c.httpClient, c.config.APIURL, c.config.SessionFile); !healed {
-		return refreshed, err
+	lastRefreshed, lastErr := refreshed, err
+	if _, healed := RefreshClientVersionContext(ctx, c.httpClient, c.config.APIURL, c.config.SessionFile); healed {
+		lastRefreshed, lastErr = RefreshSessionContext(ctx, c.httpClient, c.config.APIURL, session)
+		if lastErr == nil || !IsAppVersionError(lastErr) {
+			c.commitAcceptedVersion(lastErr)
+			return lastRefreshed, lastErr
+		}
 	}
-	return RefreshSessionContext(ctx, c.httpClient, c.config.APIURL, session)
+	if constants.GetClientVersion() != constants.GetCompiledClientVersion() {
+		DeleteClientVersionCache(c.config.SessionFile)
+		constants.ResetToCompiledClientVersion()
+		return RefreshSessionContext(ctx, c.httpClient, c.config.APIURL, session)
+	}
+	return lastRefreshed, lastErr
 }
 
 // doAuthJSON is deliberately local to auth. api.Do is used by older
@@ -792,6 +851,15 @@ func (c *Client) deleteSessionIfCurrent(ctx context.Context, generation uint64, 
 
 func (c *Client) ensureUsername() error {
 	if c.config.Username == "" {
+		// Same non-interactive contract as ensurePassword: a JSON caller or a
+		// piped stdin has nobody to answer the prompt, so never write it to
+		// stdout or block on os.Stdin. Return a typed error the GUI can map.
+		if c.config.JSONOutput || !term.IsTerminal(int(os.Stdin.Fd())) {
+			if c.config.LoginOnly {
+				return &InvalidCredentialsError{Code: CodeWrongPassword}
+			}
+			return &SessionInvalidError{}
+		}
 		fmt.Print("Username (without @protonmail.com): ")
 		reader := bufio.NewReader(os.Stdin)
 		username, err := reader.ReadString('\n')

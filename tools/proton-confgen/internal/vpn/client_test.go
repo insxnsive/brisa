@@ -292,7 +292,7 @@ func TestGetServersSelfHealsRetiredAppVersion(t *testing.T) {
 	defer restoreVersion()
 
 	apiServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if !strings.Contains(r.Header.Get("x-pm-appversion"), "@9.9.9+") {
+		if !strings.Contains(r.Header.Get("x-pm-appversion"), "@6.9.0+") {
 			w.WriteHeader(http.StatusUnprocessableEntity)
 			_, _ = fmt.Fprint(w, `{"Code":5003}`)
 			return
@@ -302,7 +302,7 @@ func TestGetServersSelfHealsRetiredAppVersion(t *testing.T) {
 	defer apiServer.Close()
 
 	versions := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		_, _ = fmt.Fprint(w, "version: 9.9.9\n")
+		_, _ = fmt.Fprint(w, "version: 6.9.0\n")
 	}))
 	defer versions.Close()
 	restoreURL := auth.SetVersionsURLForTesting(versions.URL)
@@ -315,5 +315,76 @@ func TestGetServersSelfHealsRetiredAppVersion(t *testing.T) {
 	servers, err := client.GetServers()
 	if err != nil || len(servers) != 1 || servers[0].Name != "node-1" {
 		t.Fatalf("GetServers() = %#v, %v; want healed server list", servers, err)
+	}
+}
+
+func TestVPNBusinessCodesReturnTypedAPIError(t *testing.T) {
+	const vendorProse = "vendor-specific secret detail"
+	tests := []struct {
+		name      string
+		operation string
+		message   string
+		call      func(*Client) error
+	}{
+		{
+			name:      "server list",
+			operation: "server list",
+			message:   "API returned error code: 8002",
+			call: func(c *Client) error {
+				_, err := c.GetServers()
+				return err
+			},
+		},
+		{
+			name:      "account plan",
+			operation: "account plan request",
+			message:   "account plan request failed, code: 8002",
+			call: func(c *Client) error {
+				_, err := c.GetAccountPlan()
+				return err
+			},
+		},
+		{
+			name:      "certificate list",
+			operation: "list certificates",
+			message:   "list certificates failed, code: 8002",
+			call: func(c *Client) error {
+				_, err := c.ListCertificates()
+				return err
+			},
+		},
+		{
+			name:      "certificate request",
+			operation: "certificate request",
+			message:   "certificate request failed, code: 8002",
+			call: func(c *Client) error {
+				_, err := c.requestCertificate(map[string]any{"ClientPublicKey": "synthetic"})
+				return err
+			},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				_, _ = fmt.Fprintf(w, `{"Code":8002,"Error":%q}`, vendorProse)
+			}))
+			defer server.Close()
+
+			client := NewClient(&config.Config{APIURL: server.URL}, &api.Session{AccessToken: "access", UID: "uid"})
+			err := tt.call(client)
+			var apiErr *APIError
+			if !errors.As(err, &apiErr) {
+				t.Fatalf("error = %T %v; want *APIError", err, err)
+			}
+			if apiErr.Code != 8002 || apiErr.Operation != tt.operation {
+				t.Fatalf("APIError = %+v; want operation %q and code 8002", apiErr, tt.operation)
+			}
+			if err.Error() != tt.message {
+				t.Fatalf("message = %q; want %q", err.Error(), tt.message)
+			}
+			if strings.Contains(err.Error(), vendorProse) {
+				t.Fatalf("APIError echoed vendor prose: %v", err)
+			}
+		})
 	}
 }

@@ -48,7 +48,13 @@ var (
 // running. init runs before any goroutine can observe them.
 var versionMu sync.RWMutex
 
+// compiledClientVersion is the value pinned at build time. Runtime
+// self-healing can move ClientVersion upward, but this baseline never changes,
+// so a bad cache or mirror entry can always be rolled back to a known version.
+var compiledClientVersion string
+
 func init() {
+	compiledClientVersion = ClientVersion
 	if AppVersion == "" {
 		AppVersion = buildAppVersion(ClientVersion)
 	}
@@ -84,6 +90,25 @@ func GetUserAgent() string {
 	versionMu.RLock()
 	defer versionMu.RUnlock()
 	return UserAgent
+}
+
+// GetCompiledClientVersion returns the version pinned at build time.
+func GetCompiledClientVersion() string {
+	versionMu.RLock()
+	defer versionMu.RUnlock()
+	return compiledClientVersion
+}
+
+// ResetToCompiledClientVersion restores the build-time version and its derived
+// headers. It returns false when the process already runs the compiled value.
+func ResetToCompiledClientVersion() bool {
+	versionMu.Lock()
+	defer versionMu.Unlock()
+	if ClientVersion == compiledClientVersion {
+		return false
+	}
+	applyVersionLocked(compiledClientVersion)
+	return true
 }
 
 func officialArch(goarch string) string {
@@ -173,6 +198,12 @@ func SetClientVersionIfNewer(candidate string) bool {
 
 	versionMu.Lock()
 	defer versionMu.Unlock()
+	// A jump of more than one major release from the compiled baseline is not
+	// a plausible same-generation update. It usually means the mirror is wrong
+	// or hostile, so it must not poison the runtime header or the cache.
+	if compiledMajor, _, _, compiledOK := ParseSemver(compiledClientVersion); compiledOK && major > compiledMajor+1 {
+		return false
+	}
 	currentMajor, currentMinor, currentPatch, currentOK := ParseSemver(ClientVersion)
 	if currentOK && compareParts(major, minor, patch, currentMajor, currentMinor, currentPatch) <= 0 {
 		return false
@@ -182,12 +213,14 @@ func SetClientVersionIfNewer(candidate string) bool {
 }
 
 // SetClientVersionForTesting sets every derived value unconditionally and
-// returns a callback that restores the previous state.
+// returns a callback that restores the previous state. The compiled baseline
+// stays unchanged while the test runs, so rollback tests can target it.
 func SetClientVersionForTesting(version string) (restore func()) {
 	versionMu.Lock()
 	previousVersion := ClientVersion
 	previousAppVersion := AppVersion
 	previousUserAgent := UserAgent
+	previousCompiled := compiledClientVersion
 	applyVersionLocked(version)
 	versionMu.Unlock()
 
@@ -196,6 +229,7 @@ func SetClientVersionForTesting(version string) (restore func()) {
 		ClientVersion = previousVersion
 		AppVersion = previousAppVersion
 		UserAgent = previousUserAgent
+		compiledClientVersion = previousCompiled
 		versionMu.Unlock()
 	}
 }

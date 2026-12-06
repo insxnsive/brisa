@@ -202,3 +202,42 @@ func TestEnsurePasswordNeverReadsPipedStdin(t *testing.T) {
 		t.Fatalf("ensurePassword() error = %T %v; want SessionInvalidError", err, err)
 	}
 }
+
+func TestEnsureUsernameNeverReadsStdinInJSONMode(t *testing.T) {
+	tests := []struct {
+		name      string
+		loginOnly bool
+		check     func(error) bool
+	}{
+		{name: "login only", loginOnly: true, check: IsInvalidCredentials},
+		{name: "non login", loginOnly: false, check: IsSessionInvalid},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			client := NewClient(&config.Config{JSONOutput: true, LoginOnly: tt.loginOnly})
+			err := client.ensureUsername()
+			if err == nil || !tt.check(err) {
+				t.Fatalf("ensureUsername() error = %T %v; want typed failure", err, err)
+			}
+		})
+	}
+}
+
+func TestEnsureUsernameNeverReadsPipedStdin(t *testing.T) {
+	original := os.Stdin
+	reader, writer, err := os.Pipe()
+	if err != nil {
+		t.Fatalf("os.Pipe() error = %v", err)
+	}
+	os.Stdin = reader
+	defer func() {
+		os.Stdin = original
+		_ = reader.Close()
+		_ = writer.Close()
+	}()
+
+	client := NewClient(&config.Config{LoginOnly: false})
+	if err := client.ensureUsername(); !IsSessionInvalid(err) {
+		t.Fatalf("ensureUsername() error = %T %v; want SessionInvalidError", err, err)
+	}
+}

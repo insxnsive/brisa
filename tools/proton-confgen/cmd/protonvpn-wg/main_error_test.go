@@ -99,3 +99,15 @@ func TestJSONErrorResponseKeepsNonAuthProtocolErrorsUncoded(t *testing.T) {
 		t.Fatalf("response = %v; want no code for a non-auth protocol failure", response)
 	}
 }
+
+func TestJSONErrorResponseClassifiesConfigurationAndLegacyAuthErrors(t *testing.T) {
+	response := jsonErrorResponse(&vpn.APIError{Operation: "server list", Code: 8002})
+	if response["code"] != "CONFIGURATION_ERROR" || response["retryable"] != false {
+		t.Fatalf("APIError response = %v; want CONFIGURATION_ERROR retryable=false", response)
+	}
+
+	response = jsonErrorResponse(auth.NewError(10002))
+	if response["code"] != "INVALID_CREDENTIALS" || response["retryable"] != false {
+		t.Fatalf("auth.Error response = %v; want INVALID_CREDENTIALS retryable=false", response)
+	}
+}
