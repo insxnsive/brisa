@@ -1,3 +1,4 @@
+#nullable disable
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
@@ -23,12 +24,29 @@ public static class BrisaStorageCommand
     public enum ServiceState { Absent, Stopped, Running, Pending, Paused, Unknown }
     public enum ProcessState { Absent, Present, Unavailable }
 
+    public static bool IsCanonicalCommandPath(string path)
+    {
+        if (String.IsNullOrWhiteSpace(path) || !Path.IsPathFullyQualified(path)) return false;
+        if (path.Length < 4 || path[1] != ':' || path[2] != '\\') return false;
+        char drive = path[0];
+        if (!((drive >= 'A' && drive <= 'Z') || (drive >= 'a' && drive <= 'z'))) return false;
+        if (path.IndexOf('/') >= 0 || path[path.Length - 1] == '\\') return false;
+        string[] segments = path.Substring(3).Split('\\');
+        foreach (string segment in segments)
+        {
+            if (segment.Length == 0 || segment == "." || segment == "..") return false;
+            char last = segment[segment.Length - 1];
+            if (last == ' ' || last == '.') return false;
+        }
+        return true;
+    }
+
     public static int Run(string[] args)
     {
         if (args == null || args.Length != 3 || !String.Equals(args[0], Flag, StringComparison.OrdinalIgnoreCase)) return 1;
+        if (!IsCanonicalCommandPath(args[1])) return 1;
         string full;
         try { full = Path.GetFullPath(args[1]); } catch { return 1; }
-        if (!Path.IsPathFullyQualified(args[1]) || !String.Equals(full, args[1], StringComparison.OrdinalIgnoreCase)) return 1;
         string hash = args[2] == "-" ? null : args[2];
         if (hash != null)
         {

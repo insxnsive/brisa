@@ -53,6 +53,29 @@ var tests = new (string Name, Action Run)[]
             File.WriteAllText(Path.Combine(store, "state.json"), "different");
             Assert(RunStorage(store, "-") == 2);
 
+            var shortRoot = Path.Combine(Path.GetTempPath(), "brisa-short-path-" + Guid.NewGuid().ToString("N"));
+            var shortTarget = Path.Combine(shortRoot, "Brisa");
+            Directory.CreateDirectory(shortTarget);
+            try
+            {
+                using var shortProc = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("cmd.exe", $"/c for %I in (\"{shortTarget}\") do @echo %~sI")
+                {
+                    CreateNoWindow = true,
+                    UseShellExecute = false,
+                    RedirectStandardOutput = true,
+                });
+                var shortPath = shortProc!.StandardOutput.ReadToEnd().Trim();
+                shortProc.WaitForExit();
+                Assert(shortPath.Contains('~') && !String.Equals(shortPath, shortTarget, StringComparison.OrdinalIgnoreCase));
+                File.WriteAllBytes(Path.Combine(shortTarget, "state.json"), legacy);
+                Assert(RunStorage(shortPath, "-") == 0);
+                Assert(File.ReadAllBytes(Path.Combine(shortTarget, "native-data", "state.json")).SequenceEqual(legacy));
+            }
+            finally { Directory.Delete(shortRoot, true); }
+            Assert(RunStorage("C:\\fixture\\..\\Brisa", "-") == 1);
+            Assert(RunStorage("C:\\fixture\\Brisa\\", "-") == 1);
+            Assert(RunStorage("C:/fixture/Brisa", "-") == 1);
+
             var configStore = Path.Combine(root, "Config");
             Directory.CreateDirectory(configStore);
             var config = Path.Combine(configStore, "native-wiresock.conf");
