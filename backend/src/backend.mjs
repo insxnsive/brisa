@@ -445,8 +445,8 @@ export function createBackend(deps, paths) {
     return { freeOnly: planFor(username), status: "unknown" };
   };
 
-  const discordApps = async () => {
-    const found = await deps.discoverDiscord();
+  const discordApps = async (options) => {
+    const found = await deps.discoverDiscord(options);
     const valid = [...new Set((Array.isArray(found) ? found : []).filter(value => typeof value === "string" && value.length <= 2048 && !/[\r\n,]/.test(value)))];
     if (!valid.length) throw new DiscordCompatibilityError("DISCORD_UNAVAILABLE");
     return valid;
@@ -813,8 +813,9 @@ export function createBackend(deps, paths) {
         if (!operation?.isCurrent()) return cancelled();
         if (guarded.status.active && guarded.status.owned)
           return { success: false, message: APP_MESSAGES.TUNNEL_ALREADY_ACTIVE, code: "TUNNEL_ALREADY_ACTIVE" };
+        const discoveryOptions = { stableFallback: true };
         let apps;
-        try { apps = await discordApps(); }
+        try { apps = await discordApps(discoveryOptions); }
         catch (error) { return operation.isCurrent() ? discordCompatibilityFailure(error) : cancelled(); }
         if (!operation.isCurrent()) return cancelled();
         stage = "preparing-profile";
@@ -835,7 +836,7 @@ export function createBackend(deps, paths) {
           if (!operation.isCurrent()) return cancelled();
           // Route optimization may outlast a Discord update. Resolve again rather
           // than retaining a versioned path captured before profile generation.
-          try { apps = await discordApps(); }
+          try { apps = await discordApps(discoveryOptions); }
           catch (error) { return operation.isCurrent() ? discordCompatibilityFailure(error) : cancelled(); }
           if (!operation.isCurrent()) return cancelled();
         }

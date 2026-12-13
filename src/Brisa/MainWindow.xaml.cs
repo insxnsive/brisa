@@ -651,7 +651,7 @@ public partial class MainWindow : Window
 
     private static bool IsAnyDiscordProcessRunning()
     {
-        foreach (var name in new[] { "Discord", "DiscordPTB", "DiscordCanary", "Vesktop", "Equibop", "Legcord" })
+        foreach (var name in new[] { "Discord", "DiscordPTB", "DiscordCanary", "DiscordDevelopment", "Vesktop", "Equibop", "Legcord" })
         {
             System.Diagnostics.Process[] processes;
             try { processes = System.Diagnostics.Process.GetProcessesByName(name); }

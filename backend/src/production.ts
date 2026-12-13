@@ -83,7 +83,8 @@ function safeResourceDir(): string {
 function discordExecutables(): string[] {
   if (process.platform !== "win32") return [];
   const flavours = ["Discord", "DiscordPTB", "DiscordCanary", "Vesktop", "Equibop", "Legcord"];
-  const allowedNames = new Set(flavours.map(value => `${value}.exe`.toLowerCase()));
+  const phoenix = "DiscordDevelopment";
+  const allowedNames = new Set([...flavours, phoenix].map(value => `${value}.exe`.toLowerCase()));
   const found = new Map<string, string>();
   const explicit = process.env.BRISA_DISCORD_EXE;
   if (explicit && explicit.length <= 2048 && path.isAbsolute(explicit) && allowedNames.has(path.basename(explicit).toLowerCase()) && existingRegularFile(explicit)) {
@@ -99,6 +100,11 @@ function discordExecutables(): string[] {
         found.set(install.exePath.toLowerCase(), install.exePath);
       }
     }
+  }
+  const localAppData = process.env.LOCALAPPDATA;
+  if (localAppData) {
+    const install = findWindowsDiscordInstall(path.join(localAppData, "DiscordPhoenix", "app"), phoenix);
+    if (install) found.set(install.exePath.toLowerCase(), install.exePath);
   }
   return [...found.values()];
 }
@@ -168,13 +174,13 @@ export function createProductionBackend() {
     validateConfig: validateWireGuardConfig,
     sanitizeConfig: sanitizeWireGuardConfig,
     helperAvailable: () => existingRegularFile(helperPath),
-    discoverDiscord: async () => {
+    discoverDiscord: async ({ stableFallback = false } = {}) => {
       const all = discordExecutables();
       if (!all.length) return [];
       const running = await discord.runningApps(all);
-      // Restart the clients the user is actually using, not every installed
-      // PTB/Canary/alternative. Stable Discord is first if none is running.
-      return running.length ? running : all.slice(0, 1);
+      if (running.length) return running;
+      const candidates = stableFallback ? all.filter(app => path.basename(app).toLowerCase() === "discord.exe") : all;
+      return candidates.slice(0, 1);
     },
     validateDiscordApps: trustedApps,
     stopDiscord: async (apps: string[], signal?: AbortSignal, { cleanup = false }: { cleanup?: boolean } = {}) => {
