@@ -2,6 +2,7 @@ import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { createDiscordLifecycle, discordAllowedApps } from "./discord-lifecycle.mjs";
+import { createSunbirdPolicy } from "./discord-sunbird.mjs";
 import { createDiscordSelectionGuard } from "./discord-compatibility.mjs";
 import { createRouteVerifier } from "./route-verification.mjs";
 
@@ -136,7 +137,7 @@ export function createProductionBackend() {
   // Codes and numbers only, capped at 128 KiB, inside the private data directory. It is the
   // only record that survives the app being closed after a failed connect.
   const diagnostics = createDiagnostics({ file: path.join(dataDir, "diagnostics.log") });
-  const discord = createDiscordLifecycle();
+  const discord = createDiscordLifecycle({ sunbird: createSunbirdPolicy(process.env.LOCALAPPDATA) });
   const verifier = createRouteVerifier({ helperPath, probePath: path.join(dataDir, "brisa-route-probe.exe") });
   let probePrepared = false;
   const selectionGuard = createDiscordSelectionGuard(discordExecutables);
@@ -185,7 +186,7 @@ export function createProductionBackend() {
     validateDiscordApps: trustedApps,
     stopDiscord: async (apps: string[], signal?: AbortSignal, { cleanup = false }: { cleanup?: boolean } = {}) => {
       (cleanup ? selectionGuard.assertCleanup : trustedApps)(apps);
-      await discord.stop(apps, signal);
+      await discord.stop(apps, signal, { cleanup });
     },
     launchDiscord: async (apps: string[], signal?: AbortSignal) => { trustedApps(apps); await discord.launch(apps, signal); },
     discordRunning: (apps: string[]) => discord.isRunning(apps),

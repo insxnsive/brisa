@@ -23,6 +23,25 @@ try {
 } finally {
   if($null -ne $p){$p.Dispose()};
 }`;
+// A path from the process list is only a candidate. Check the opened process
+// again before trusting its loaded-module list.
+const MODULE_SCRIPT = `param([int]$TargetPid,[string]$ExpectedPath,[string]$ExpectedModule)
+$ErrorActionPreference='Stop'; $p=$null;
+try {
+  $p=Get-Process -Id $TargetPid -ErrorAction SilentlyContinue;
+  if($null -eq $p){'gone';return};
+  $null=$p.Handle;
+  if($p.HasExited){'gone';return};
+  if($p.MainModule.FileName -ine $ExpectedPath){throw 'PROCESS_IDENTITY_CHANGED'};
+  $loaded=@($p.Modules | Where-Object { $_.FileName -ieq $ExpectedModule }).Count -gt 0;
+  if($loaded){'sunbird'}else{'plain'};
+} catch {
+  if($null -eq $p -or -not $p.WaitForExit(250)){throw};
+  'gone';
+} finally {
+  if($null -ne $p){$p.Dispose()};
+}`;
+
 const psLiteral = value => `'${value.replace(/['\u2018\u2019\u201A\u201B]/g, "$&$&")}'`;
 
 const key = value => value.toLowerCase();
@@ -153,6 +172,8 @@ export function createDiscordLifecycle(options = {}) {
   const stableChecks = Math.max(1, options.stableChecks ?? 2);
   const pollIntervalMs = Math.max(0, options.pollIntervalMs ?? 100);
   const powershell = options.powershell ?? "powershell.exe";
+  const sunbird = options.sunbird;
+  const launchModes = new Map();
 
   const run = (script, extra = [], signal) => new Promise((resolve, reject) => {
     execFile(powershell, ["-NoLogo", ...powerShellCommandArgs(extra.length ? `& { ${script} } ${extra.join(" ")}` : script)],
@@ -217,19 +238,32 @@ export function createDiscordLifecycle(options = {}) {
     await runner(`$ErrorActionPreference='Stop'; ${commands.join("; ")}`, [], signal);
   };
 
-  const stopWithChecks = async (apps, signal, requiredChecks) => {
+  const readSunbirdModes = async (candidates, signal, runner) => {
+    if (!candidates.length) return [];
+    const commands = candidates.map(candidate =>
+      `& { ${MODULE_SCRIPT} } -TargetPid ${candidate.pid} -ExpectedPath ${psLiteral(candidate.executablePath)} -ExpectedModule ${psLiteral(sunbird.modulePath)}`);
+    const result = (await runner(`$ErrorActionPreference='Stop'; ${commands.join("; ")}`, [], signal)).trim().split(/\s+/);
+    checkAbort(signal);
+    if (result.length !== candidates.length || result.some(mode => !["gone", "plain", "sunbird"].includes(mode)))
+      throw new Error("Phoenix module inspection returned unreadable data.");
+    return result;
+  };
+
+  const stopWithChecks = async (apps, signal, requiredChecks, beforeKill) => {
     validateApps(apps);
     return withSession(signal, async runner => {
     let stable = 0;
     const deadline = clock() + 12_000;
     for (let attempt = 0; attempt < maxAttempts && clock() < deadline; attempt += 1) {
       checkAbort(signal);
-      const { owned } = ownership(apps, await inspect(signal, runner));
+      const processes = await inspect(signal, runner);
+      const { owned } = ownership(apps, processes);
       if (owned.length === 0) {
         stable += 1;
         if (stable >= requiredChecks) return;
       } else {
         stable = 0;
+        await beforeKill?.(processes, runner);
         await killOwned(owned, signal, runner);
       }
       if (attempt + 1 < maxAttempts) await sleep(pollIntervalMs, signal);
@@ -238,7 +272,29 @@ export function createDiscordLifecycle(options = {}) {
     });
   };
 
-  const stop = (apps, signal) => stopWithChecks(apps, signal, stableChecks);
+  const stop = async (apps, signal, { cleanup = false } = {}) => {
+    const phoenix = sunbird && validateApps(apps).find(sunbird.matches);
+    if (!phoenix) return stopWithChecks(apps, signal, stableChecks);
+
+    const phoenixKey = key(phoenix);
+    if (!cleanup) launchModes.delete(phoenixKey);
+    let captured = false;
+    return stopWithChecks(apps, signal, stableChecks, async (processes, runner) => {
+      if (captured) return;
+      const candidates = ownership([phoenix], processes).owned.filter(process =>
+        key(win.basename(process.executablePath)) === key(win.basename(phoenix)));
+      if (!candidates.length) return;
+
+      const previous = launchModes.get(phoenixKey);
+      launchModes.set(phoenixKey, "unverified");
+      const modes = await readSunbirdModes(candidates, signal, runner);
+      const mode = modes.includes("sunbird") ? "sunbird" : modes.includes("plain") ? "plain" : previous;
+      if (mode) launchModes.set(phoenixKey, mode);
+      else launchModes.delete(phoenixKey);
+      captured = modes.some(result => result !== "gone");
+      if (mode === "sunbird") sunbird.executableFor(phoenix);
+    });
+  };
 
   const runningApps = async (apps, signal) => {
     const requested = validateApps(apps);
@@ -261,14 +317,15 @@ export function createDiscordLifecycle(options = {}) {
     return requested.every(app => paths.has(key(app)));
   };
 
-  const waitForMain = async (app, signal) => withSession(signal, async runner => {
+  const waitForMain = async (app, signal, requireSunbird) => withSession(signal, async runner => {
     const deadline = clock() + 12_000;
     let consecutive = 0;
     for (let attempt = 0; attempt < maxAttempts && clock() < deadline; attempt += 1) {
       checkAbort(signal);
       const rows = await inspect(signal, runner);
       const processes = ownership([app], rows.filter(row => row.executablePath)).owned;
-      const running = processes.some(process => key(win.basename(process.executablePath)) === key(win.basename(app)));
+      const candidates = processes.filter(process => key(win.basename(process.executablePath)) === key(win.basename(app)));
+      const running = requireSunbird ? (await readSunbirdModes(candidates, signal, runner)).includes("sunbird") : candidates.length > 0;
       consecutive = running ? consecutive + 1 : 0;
       if (consecutive >= stableChecks) return;
       if (attempt + 1 < maxAttempts) await sleep(pollIntervalMs, signal);
@@ -279,20 +336,27 @@ export function createDiscordLifecycle(options = {}) {
   const launch = async (apps, signal) => {
     const requested = validateApps(apps);
     checkAbort(signal);
+    const launchTarget = app => {
+      const mode = launchModes.get(key(app));
+      if (mode === "unverified") throw new Error("Sunbird launch mode could not be verified.");
+      return mode === "sunbird" ? sunbird.executableFor(app) : app;
+    };
+    requested.forEach(launchTarget);
     // Launch only needs a fresh empty check; explicit stop still requires two by default.
     await stopWithChecks(requested, signal, 1);
     for (const app of requested) {
       checkAbort(signal);
+      const target = launchTarget(app);
       await new Promise((resolve, reject) => {
         let settled = false;
         // The desktop shell launches Discord independently of the hidden Node
         // console/job. Restoring a client must survive the backend exiting.
-        const child = spawn("explorer.exe", [app], { stdio: "ignore", windowsHide: true });
+        const child = spawn("explorer.exe", [target], { stdio: "ignore", windowsHide: true });
         const done = fn => value => { if (!settled) { settled = true; fn(value); } };
         child.once("error", done(reject));
         child.once("spawn", done(() => { child.unref?.(); resolve(); }));
       });
-      await waitForMain(app, signal);
+      await waitForMain(app, signal, target !== app);
     }
   };
 
