@@ -212,6 +212,10 @@
   <data name="Backend.DISCORD_CHECK_FAILED" xml:space="preserve"><value>O Brisa não conseguiu verificar o Discord instalado. Termine qualquer atualização do Discord, reabra o Discord e tente de novo.</value></data>
   <data name="Backend.DISCORD_UNAVAILABLE" xml:space="preserve"><value>O Brisa não encontrou uma instalação do Discord que possa usar. Instale ou atualize o Discord, abra o Discord uma vez para terminar a configuração e tente de novo.</value></data>
   <data name="Backend.DISCORD_CHANGED" xml:space="preserve"><value>A instalação do Discord escolhida mudou ou ainda está sendo atualizada. Termine a atualização do Discord, abra o Discord uma vez e tente de novo.</value></data>
+  <data name="Backend.DISCORD_IDLE_NO_STABLE" xml:space="preserve"><value>Abra seu Discord ou instale o Discord Stable. Depois, tente conectar novamente.</value></data>
+  <data name="Backend.SUNBIRD_MISMATCH" xml:space="preserve"><value>O Sunbird está configurado para outra instalação do Discord. Selecione o Phoenix no Sunbird e tente novamente.</value></data>
+  <data name="Backend.SUNBIRD_INCOMPLETE" xml:space="preserve"><value>O Brisa não conseguiu verificar a instalação do Sunbird. Repare ou reinstale o Sunbird e tente novamente.</value></data>
+  <data name="Backend.SUNBIRD_CHECK_FAILED" xml:space="preserve"><value>O Brisa não conseguiu verificar se o Phoenix está rodando com o Sunbird. Aguarde o Discord terminar de abrir e tente novamente.</value></data>
   <data name="BackendUnknown" xml:space="preserve"><value>Algo deu errado. Tente de novo.</value></data>
   <data name="Backend.WIRESOCK_STATE_UNRELIABLE" xml:space="preserve"><value>Não foi possível ler o estado do WireSock com confiança; nada foi alterado.</value></data>
   <data name="Backend.TUNNEL_MIXED_OWNERSHIP" xml:space="preserve"><value>O túnel do Brisa continua ativo junto com outro túnel do WireSock. Feche o outro túnel e desconecte o Brisa. O Brisa fica aberto até o túnel dele poder ser parado com segurança.</value></data>

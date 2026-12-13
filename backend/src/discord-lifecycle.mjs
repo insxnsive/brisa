@@ -1,6 +1,9 @@
 import { execFile as nodeExecFile, spawn as nodeSpawn } from "node:child_process";
 import path from "node:path";
 import { powerShellCommandArgs } from "./network/powershell.ts";
+import { isUsableWindowsDiscordExecutable } from "./network/windows-discord-install.ts";
+import { discordMediaPath } from "./discord-clients.mjs";
+import { DiscordCompatibilityError } from "./discord-compatibility.mjs";
 
 const win = path.win32;
 const INSPECT_SCRIPT = "$ErrorActionPreference='Stop'; ConvertTo-Json -InputObject @(Get-CimInstance Win32_Process -ErrorAction Stop | Select-Object ProcessId,ParentProcessId,Name,ExecutablePath) -Compress";
@@ -8,39 +11,28 @@ const INSPECT_SCRIPT = "$ErrorActionPreference='Stop'; ConvertTo-Json -InputObje
 // can retain a dying Electron child with no ExecutablePath after the parent exits.
 // A process that actually exited is success; an unreadable/live or replaced one
 // still fails closed. Never fall back to a name-wide taskkill or a process tree.
-const KILL_SCRIPT = `param([int]$TargetPid,[string]$ExpectedPath)
+const withVerifiedProcess = (extraParameters, onGone, action) => `param([int]$TargetPid,[string]$ExpectedPath${extraParameters})
 $ErrorActionPreference='Stop'; $p=$null;
 try {
   $p=Get-Process -Id $TargetPid -ErrorAction SilentlyContinue;
-  if($null -eq $p){return};
+  if($null -eq $p){${onGone}return};
   $null=$p.Handle;
-  if($p.HasExited){return};
+  if($p.HasExited){${onGone}return};
   $actual=$p.MainModule.FileName;
   if(-not $actual -or $actual -ine $ExpectedPath){throw 'PROCESS_IDENTITY_CHANGED'};
-  $p.Kill();
+  ${action}
 } catch {
   if($null -eq $p -or -not $p.WaitForExit(250)){throw};
+  ${onGone}
 } finally {
   if($null -ne $p){$p.Dispose()};
 }`;
+const KILL_SCRIPT = withVerifiedProcess("", "", "$p.Kill();");
 // A path from the process list is only a candidate. Check the opened process
 // again before trusting its loaded-module list.
-const MODULE_SCRIPT = `param([int]$TargetPid,[string]$ExpectedPath,[string]$ExpectedModule)
-$ErrorActionPreference='Stop'; $p=$null;
-try {
-  $p=Get-Process -Id $TargetPid -ErrorAction SilentlyContinue;
-  if($null -eq $p){'gone';return};
-  $null=$p.Handle;
-  if($p.HasExited){'gone';return};
-  if($p.MainModule.FileName -ine $ExpectedPath){throw 'PROCESS_IDENTITY_CHANGED'};
+const MODULE_SCRIPT = withVerifiedProcess(",[string]$ExpectedModule", "'gone';", `
   $loaded=@($p.Modules | Where-Object { $_.FileName -ieq $ExpectedModule }).Count -gt 0;
-  if($loaded){'sunbird'}else{'plain'};
-} catch {
-  if($null -eq $p -or -not $p.WaitForExit(250)){throw};
-  'gone';
-} finally {
-  if($null -ne $p){$p.Dispose()};
-}`;
+  if($loaded){'sunbird'}else{'plain'};`);
 
 const psLiteral = value => `'${value.replace(/['\u2018\u2019\u201A\u201B]/g, "$&$&")}'`;
 
@@ -83,7 +75,7 @@ function validateApps(apps) {
   return [...unique.values()];
 }
 
-export function discordAllowedApps(apps) {
+export function discordAllowedApps(apps, isUsableExecutable = isUsableWindowsDiscordExecutable) {
   const executables = validateApps(apps);
   const appDirs = executables.map(win.dirname);
   const roots = appDirs.map(dir => /^app-[^\\/]+$/i.test(win.basename(dir)) ? win.dirname(dir) : dir);
@@ -92,6 +84,9 @@ export function discordAllowedApps(apps) {
     executableNames: [...new Map(executables.map(value => [key(win.basename(value)), win.basename(value)])).values()],
     appDirs: [...new Map(appDirs.map(value => [key(value), value])).values()],
     updaterPaths: [...new Map(roots.map(root => [key(win.join(root, "Update.exe")), win.join(root, "Update.exe")])).values()],
+    // WireSock accepts full paths. A bare media name also matches other clients' helpers.
+    mediaPaths: [...new Map(executables.map(discordMediaPath).filter(file => file && isUsableExecutable(file))
+      .map(file => [key(file), file])).values()],
   };
 }
 
@@ -173,7 +168,7 @@ export function createDiscordLifecycle(options = {}) {
   const pollIntervalMs = Math.max(0, options.pollIntervalMs ?? 100);
   const powershell = options.powershell ?? "powershell.exe";
   const sunbird = options.sunbird;
-  const launchModes = new Map();
+  let phoenixLaunchMode;
 
   const run = (script, extra = [], signal) => new Promise((resolve, reject) => {
     execFile(powershell, ["-NoLogo", ...powerShellCommandArgs(extra.length ? `& { ${script} } ${extra.join(" ")}` : script)],
@@ -203,9 +198,10 @@ export function createDiscordLifecycle(options = {}) {
   };
 
   const ownership = (apps, processes) => {
-    const allowed = discordAllowedApps(apps);
+    const allowed = discordAllowedApps(apps, options.isUsableExecutable);
     const exact = new Set(allowed.executables.map(key));
     const updaters = new Set(allowed.updaterPaths.map(key));
+    const media = new Set(allowed.mediaPaths.map(key));
     const roots = allowed.updaterPaths.map(win.dirname);
     const appNames = new Set(allowed.executables.map(value => key(win.basename(value))));
     const knownPids = new Set(processes.filter(p => p.executablePath && (exact.has(key(p.executablePath)) || updaters.has(key(p.executablePath)))).map(p => p.pid));
@@ -213,14 +209,15 @@ export function createDiscordLifecycle(options = {}) {
       // Update.exe is shared by unrelated Squirrel apps. Its name is never
       // ownership evidence; an unreadable child of an owned client is different.
       if (!process.executablePath && (appNames.has(process.name.toLowerCase()) ||
-          process.name.toLowerCase() === "update.exe" && knownPids.has(process.parentPid))) {
+          (process.name.toLowerCase() === "update.exe" || allowed.mediaPaths.some(file =>
+            key(win.basename(file)) === key(process.name))) && knownPids.has(process.parentPid))) {
         throw new Error("Discord process ownership could not be verified.");
       }
     }
     const owned = processes.filter(process => {
       if (!process.executablePath) return false;
       const processKey = key(process.executablePath);
-      if (exact.has(processKey) || updaters.has(processKey)) return true;
+      if (exact.has(processKey) || updaters.has(processKey) || media.has(processKey)) return true;
       if (!appNames.has(process.name.toLowerCase()) || !appNames.has(key(win.basename(process.executablePath)))) return false;
       return roots.some(root => {
         const relative = win.relative(root, process.executablePath);
@@ -242,10 +239,16 @@ export function createDiscordLifecycle(options = {}) {
     if (!candidates.length) return [];
     const commands = candidates.map(candidate =>
       `& { ${MODULE_SCRIPT} } -TargetPid ${candidate.pid} -ExpectedPath ${psLiteral(candidate.executablePath)} -ExpectedModule ${psLiteral(sunbird.modulePath)}`);
-    const result = (await runner(`$ErrorActionPreference='Stop'; ${commands.join("; ")}`, [], signal)).trim().split(/\s+/);
+    let result;
+    try {
+      result = (await runner(`$ErrorActionPreference='Stop'; ${commands.join("; ")}`, [], signal)).trim().split(/\s+/);
+    } catch {
+      checkAbort(signal);
+      throw new DiscordCompatibilityError("SUNBIRD_CHECK_FAILED");
+    }
     checkAbort(signal);
     if (result.length !== candidates.length || result.some(mode => !["gone", "plain", "sunbird"].includes(mode)))
-      throw new Error("Phoenix module inspection returned unreadable data.");
+      throw new DiscordCompatibilityError("SUNBIRD_CHECK_FAILED");
     return result;
   };
 
@@ -276,24 +279,20 @@ export function createDiscordLifecycle(options = {}) {
     const phoenix = sunbird && validateApps(apps).find(sunbird.matches);
     if (!phoenix) return stopWithChecks(apps, signal, stableChecks);
 
-    const phoenixKey = key(phoenix);
-    if (!cleanup) launchModes.delete(phoenixKey);
     let captured = false;
-    return stopWithChecks(apps, signal, stableChecks, async (processes, runner) => {
+    await stopWithChecks(apps, signal, stableChecks, async (processes, runner) => {
       if (captured) return;
       const candidates = ownership([phoenix], processes).owned.filter(process =>
         key(win.basename(process.executablePath)) === key(win.basename(phoenix)));
       if (!candidates.length) return;
 
-      const previous = launchModes.get(phoenixKey);
-      launchModes.set(phoenixKey, "unverified");
       const modes = await readSunbirdModes(candidates, signal, runner);
-      const mode = modes.includes("sunbird") ? "sunbird" : modes.includes("plain") ? "plain" : previous;
-      if (mode) launchModes.set(phoenixKey, mode);
-      else launchModes.delete(phoenixKey);
       captured = modes.some(result => result !== "gone");
-      if (mode === "sunbird") sunbird.executableFor(phoenix);
+      if (modes.includes("sunbird")) phoenixLaunchMode = "sunbird";
+      else if (modes.includes("plain")) phoenixLaunchMode = "plain";
+      if (phoenixLaunchMode === "sunbird") sunbird.executableFor(phoenix);
     });
+    if (!captured && !cleanup) phoenixLaunchMode = undefined;
   };
 
   const runningApps = async (apps, signal) => {
@@ -320,27 +319,36 @@ export function createDiscordLifecycle(options = {}) {
   const waitForMain = async (app, signal, requireSunbird) => withSession(signal, async runner => {
     const deadline = clock() + 12_000;
     let consecutive = 0;
+    let probeFailure;
     for (let attempt = 0; attempt < maxAttempts && clock() < deadline; attempt += 1) {
       checkAbort(signal);
       const rows = await inspect(signal, runner);
       const processes = ownership([app], rows.filter(row => row.executablePath)).owned;
       const candidates = processes.filter(process => key(win.basename(process.executablePath)) === key(win.basename(app)));
-      const running = requireSunbird ? (await readSunbirdModes(candidates, signal, runner)).includes("sunbird") : candidates.length > 0;
+      let running = candidates.length > 0;
+      if (requireSunbird && running) {
+        try {
+          running = (await readSunbirdModes(candidates, signal, runner)).includes("sunbird");
+          probeFailure = undefined;
+        } catch (error) {
+          checkAbort(signal);
+          probeFailure = error;
+          running = false;
+        }
+      }
       consecutive = running ? consecutive + 1 : 0;
       if (consecutive >= stableChecks) return;
       if (attempt + 1 < maxAttempts) await sleep(pollIntervalMs, signal);
     }
+    checkAbort(signal);
+    if (probeFailure) throw probeFailure;
     throw new Error("Discord did not start within the bounded wait.");
   });
 
   const launch = async (apps, signal) => {
     const requested = validateApps(apps);
     checkAbort(signal);
-    const launchTarget = app => {
-      const mode = launchModes.get(key(app));
-      if (mode === "unverified") throw new Error("Sunbird launch mode could not be verified.");
-      return mode === "sunbird" ? sunbird.executableFor(app) : app;
-    };
+    const launchTarget = app => phoenixLaunchMode === "sunbird" && sunbird.matches(app) ? sunbird.executableFor(app) : app;
     requested.forEach(launchTarget);
     // Launch only needs a fresh empty check; explicit stop still requires two by default.
     await stopWithChecks(requested, signal, 1);

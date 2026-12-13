@@ -3,7 +3,8 @@ import fs from "node:fs";
 import path from "node:path";
 import { createDiscordLifecycle, discordAllowedApps } from "./discord-lifecycle.mjs";
 import { createSunbirdPolicy } from "./discord-sunbird.mjs";
-import { createDiscordSelectionGuard } from "./discord-compatibility.mjs";
+import { discordFlavours, phoenixFlavour, phoenixInstallRoot } from "./discord-clients.mjs";
+import { createDiscordSelectionGuard, DiscordCompatibilityError } from "./discord-compatibility.mjs";
 import { createRouteVerifier } from "./route-verification.mjs";
 
 import {
@@ -83,9 +84,7 @@ function safeResourceDir(): string {
 
 function discordExecutables(): string[] {
   if (process.platform !== "win32") return [];
-  const flavours = ["Discord", "DiscordPTB", "DiscordCanary", "Vesktop", "Equibop", "Legcord"];
-  const phoenix = "DiscordDevelopment";
-  const allowedNames = new Set([...flavours, phoenix].map(value => `${value}.exe`.toLowerCase()));
+  const allowedNames = new Set([...discordFlavours, phoenixFlavour].map(value => `${value}.exe`.toLowerCase()));
   const found = new Map<string, string>();
   const explicit = process.env.BRISA_DISCORD_EXE;
   if (explicit && explicit.length <= 2048 && path.isAbsolute(explicit) && allowedNames.has(path.basename(explicit).toLowerCase()) && existingRegularFile(explicit)) {
@@ -94,7 +93,7 @@ function discordExecutables(): string[] {
   const bases = [process.env.LOCALAPPDATA, process.env.ProgramW6432, process.env.ProgramFiles, process.env["ProgramFiles(x86)"]]
     .filter((value): value is string => Boolean(value));
   for (const base of bases) {
-    for (const flavour of flavours) {
+    for (const flavour of discordFlavours) {
       for (const root of [path.join(base, flavour), path.join(base, "Programs", flavour), path.join(base, flavour.toLowerCase())]) {
         const install = findWindowsDiscordInstall(root, flavour);
         if (!install || !existingRegularFile(install.exePath)) continue;
@@ -104,7 +103,7 @@ function discordExecutables(): string[] {
   }
   const localAppData = process.env.LOCALAPPDATA;
   if (localAppData) {
-    const install = findWindowsDiscordInstall(path.join(localAppData, "DiscordPhoenix", "app"), phoenix);
+    const install = findWindowsDiscordInstall(phoenixInstallRoot(localAppData), phoenixFlavour);
     if (install) found.set(install.exePath.toLowerCase(), install.exePath);
   }
   return [...found.values()];
@@ -180,8 +179,10 @@ export function createProductionBackend() {
       if (!all.length) return [];
       const running = await discord.runningApps(all);
       if (running.length) return running;
-      const candidates = stableFallback ? all.filter(app => path.basename(app).toLowerCase() === "discord.exe") : all;
-      return candidates.slice(0, 1);
+      if (!stableFallback) return all.slice(0, 1);
+      const stable = all.find(app => path.basename(app).toLowerCase() === "discord.exe");
+      if (!stable) throw new DiscordCompatibilityError("DISCORD_IDLE_NO_STABLE");
+      return [stable];
     },
     validateDiscordApps: trustedApps,
     stopDiscord: async (apps: string[], signal?: AbortSignal, { cleanup = false }: { cleanup?: boolean } = {}) => {
@@ -194,7 +195,7 @@ export function createProductionBackend() {
     start: async (configPath: string, raw: string, apps: string[], signal?: AbortSignal, options?: { onStage?: (stage: string) => void }) => {
       trustedApps(apps);
       const scoped = discordAllowedApps(apps);
-      const allowed = [...scoped.executables, ...scoped.appDirs, ...scoped.executableNames, ...scoped.updaterPaths];
+      const allowed = [...scoped.executables, ...scoped.appDirs, ...scoped.executableNames, ...scoped.updaterPaths, ...scoped.mediaPaths];
       probePrepared = false;
       try {
         const probe = await verifier.prepare(signal);

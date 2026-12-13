@@ -1,5 +1,8 @@
 import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import test from "node:test";
 
 import { createDiscordLifecycle, discordAllowedApps } from "../src/discord-lifecycle.mjs";
@@ -266,9 +269,35 @@ test("speed T1 process errors preserve their code and cancellation is checked af
 const PHOENIX = String.raw`C:\Users\fixture\AppData\Local\DiscordPhoenix\app\DiscordDevelopment.exe`;
 const SUNBIRD = String.raw`C:\Users\fixture\AppData\Local\Sunbird\sunbird.exe`;
 const SUNBIRD_MODULE = String.raw`C:\Users\fixture\AppData\Local\Sunbird\phoenix.dll`;
+const LOCAL = String.raw`C:\Users\fixture\AppData\Local`;
+const PHOENIX_ROOT = path.win32.dirname(PHOENIX);
+const PHOENIX_MEDIA = path.win32.join(PHOENIX_ROOT, "discord_media.exe");
 
-function sunbirdFixture({ loaded, loadedAfterLaunch = loaded, executableFor = () => SUNBIRD }) {
-  const base = fixture([{ ProcessId: 61, Name: "DiscordDevelopment.exe", ExecutablePath: PHOENIX }]);
+function sunbirdFiles({ target = PHOENIX_ROOT, missing, wrongType, empty, redirected } = {}) {
+  const dir = path.win32.dirname(SUNBIRD);
+  const config = path.win32.join(dir, "discord.txt");
+  const bytes = Buffer.from(target);
+  return {
+    lstatSync(file) {
+      if (file === missing || ![dir, config, SUNBIRD, SUNBIRD_MODULE].includes(file)) throw Object.assign(new Error(file), { code: "ENOENT" });
+      return {
+        isDirectory: () => file === dir && file !== wrongType,
+        isFile: () => file !== dir && file !== wrongType,
+        size: file === empty ? 0 : file === config ? bytes.length : 1,
+      };
+    },
+    realpathSync: file => file === redirected ? String.raw`C:\Other\sunbird.exe` : file,
+    openSync: () => 1,
+    readSync: (_, buffer, offset, length) => bytes.copy(buffer, offset, 0, length),
+    closeSync() {},
+  };
+}
+
+function sunbirdFixture({
+  loaded, loadedAfterLaunch = loaded, app = PHOENIX,
+  sunbird = createSunbirdPolicy(LOCAL, sunbirdFiles()), probe,
+}) {
+  const base = fixture([{ ProcessId: 61, Name: "DiscordDevelopment.exe", ExecutablePath: app }]);
   const launches = [];
   const probes = [];
   const lifecycle = createDiscordLifecycle({
@@ -277,11 +306,12 @@ function sunbirdFixture({ loaded, loadedAfterLaunch = loaded, executableFor = ()
       if (script.includes("-ExpectedModule")) {
         probes.push(script);
         const hasModule = launches.length ? loadedAfterLaunch : loaded;
-        return queueMicrotask(() => callback(null, hasModule ? "sunbird" : "plain"));
+        const error = probe?.(probes.length);
+        return queueMicrotask(() => callback(error, hasModule ? "sunbird" : "plain"));
       }
       if (launches.length && script.includes("ConvertTo-Json")) {
         return queueMicrotask(() => callback(null, JSON.stringify([
-          { ProcessId: 62, Name: "DiscordDevelopment.exe", ExecutablePath: PHOENIX },
+          { ProcessId: 62, Name: "DiscordDevelopment.exe", ExecutablePath: app },
         ])));
       }
       return base.execFile(file, args, options, callback);
@@ -289,11 +319,7 @@ function sunbirdFixture({ loaded, loadedAfterLaunch = loaded, executableFor = ()
     spawn(file, args) { launches.push([file, args]); return childThat(); },
     sleep: async () => {},
     maxAttempts: 3,
-    sunbird: {
-      matches: app => app === PHOENIX,
-      modulePath: SUNBIRD_MODULE,
-      executableFor,
-    },
+    sunbird,
   });
   return { lifecycle, launches, probes, killed: base.killed };
 }
@@ -306,7 +332,22 @@ test("Phoenix with the installed Sunbird module is reopened through Sunbird", as
   assert.deepEqual(f.launches, [["explorer.exe", [SUNBIRD]]]);
   assert.ok(f.probes.some(script => script.includes("-TargetPid 61") && script.includes(PHOENIX) && script.includes(SUNBIRD_MODULE)));
   assert.ok(f.probes.some(script => script.includes("-TargetPid 62")));
-  assert.equal(discordAllowedApps([PHOENIX]).executables.includes(SUNBIRD), false);
+});
+
+test("media routing and termination use the full path of the selected client's existing helper", async () => {
+  const otherMedia = String.raw`C:\Other\discord_media.exe`;
+  const isUsableExecutable = file => file === PHOENIX_MEDIA;
+  const scoped = discordAllowedApps([PHOENIX, APP], isUsableExecutable);
+  assert.deepEqual(scoped.mediaPaths, [PHOENIX_MEDIA]);
+  assert.deepEqual(scoped.executableNames, ["DiscordDevelopment.exe", "Discord.exe"]);
+  const f = fixture([
+    { ProcessId: 51, Name: "discord_media.exe", ExecutablePath: PHOENIX_MEDIA },
+    { ProcessId: 52, Name: "discord_media.exe", ExecutablePath: otherMedia },
+  ]);
+  const lifecycle = createDiscordLifecycle({ execFile: f.execFile, isUsableExecutable, sleep: async () => {} });
+  assert.deepEqual(await lifecycle.runningApps([PHOENIX]), []);
+  await lifecycle.stop([PHOENIX]);
+  assert.deepEqual(f.killed, [51]);
 });
 
 test("running plain Phoenix is reopened directly even with Sunbird installed", async () => {
@@ -319,10 +360,10 @@ test("running plain Phoenix is reopened directly even with Sunbird installed", a
 test("an invalid Sunbird target leaves the original Phoenix process running", async () => {
   const f = sunbirdFixture({
     loaded: true,
-    executableFor: () => { throw new Error("Sunbird does not target this Phoenix install."); },
+    sunbird: createSunbirdPolicy(LOCAL, sunbirdFiles({ target: String.raw`C:\Other` })),
   });
-  await assert.rejects(f.lifecycle.stop([PHOENIX]), /does not target/);
-  await assert.rejects(f.lifecycle.launch([PHOENIX]), /does not target/);
+  await assert.rejects(f.lifecycle.stop([PHOENIX]), { code: "SUNBIRD_MISMATCH" });
+  await assert.rejects(f.lifecycle.launch([PHOENIX]), { code: "SUNBIRD_MISMATCH" });
   assert.deepEqual(f.killed, []);
   assert.deepEqual(f.launches, []);
 });
@@ -334,31 +375,48 @@ test("a plain Phoenix process does not confirm a requested Sunbird relaunch", as
   assert.deepEqual(f.launches, [["explorer.exe", [SUNBIRD]]]);
 });
 
-test("Sunbird launch is fixed to the local installation and its exact Phoenix target", () => {
-  const local = String.raw`C:\Users\fixture\AppData\Local`;
-  const phoenixDirectory = String.raw`C:\Users\fixture\AppData\Local\DiscordPhoenix\app`;
-  let target = phoenixDirectory;
-  let redirected = "";
-  let closed = 0;
-  const files = {
-    lstatSync: () => ({ isDirectory: () => true, isFile: () => true, size: 47 }),
-    realpathSync: file => file === redirected ? "C:\\Other\\sunbird.exe" : file,
-    openSync: () => 1,
-    readSync: (_, buffer, offset) => buffer.write(target, offset),
-    closeSync: () => { closed++; },
-  };
-  const policy = createSunbirdPolicy(local, files);
+test("Sunbird accepts a normalized install-root target and refuses invalid files", () => {
+  const target = `\uFEFF${PHOENIX_ROOT}/\r\n`.padEnd(4094);
+  assert.equal(Buffer.byteLength(target), 4096);
+  const policy = createSunbirdPolicy(LOCAL, sunbirdFiles({ target }));
   assert.equal(policy.executableFor(PHOENIX), SUNBIRD);
   assert.equal(policy.modulePath, SUNBIRD_MODULE);
   assert.equal(policy.matches(APP), false);
+  for (const config of [{ missing: SUNBIRD }, { wrongType: SUNBIRD_MODULE }, { empty: SUNBIRD_MODULE },
+    { redirected: SUNBIRD }, { target: `${target} ` }]) {
+    assert.throws(() => createSunbirdPolicy(LOCAL, sunbirdFiles(config)).executableFor(PHOENIX), { code: "SUNBIRD_INCOMPLETE" });
+  }
+});
 
-  target = String.raw`C:\Users\fixture\AppData\Local\DiscordDevelopment`;
-  assert.throws(() => policy.executableFor(PHOENIX), /does not target/);
-  assert.equal(closed, 2);
-  target = phoenixDirectory;
-  redirected = SUNBIRD;
-  assert.throws(() => policy.executableFor(PHOENIX), /incomplete/);
-  assert.equal(closed, 2);
+test("versioned Phoenix restarts through a Sunbird install on disk despite a transient module-read failure",
+  { skip: process.platform !== "win32" }, async t => {
+    const local = fs.mkdtempSync(path.join(os.tmpdir(), "brisa-sunbird-"));
+    t.after(() => fs.rmSync(local, { recursive: true, force: true }));
+    const root = path.join(local, "DiscordPhoenix", "app");
+    const sunbirdDir = path.join(local, "Sunbird");
+    fs.mkdirSync(sunbirdDir);
+    fs.writeFileSync(path.join(sunbirdDir, "discord.txt"), `${root}\\\r\n`);
+    for (const file of ["sunbird.exe", "phoenix.dll"]) fs.writeFileSync(path.join(sunbirdDir, file), "fixture");
+    const app = path.join(root, "app-1.0.1", "DiscordDevelopment.exe");
+    const f = sunbirdFixture({
+      loaded: true, app, sunbird: createSunbirdPolicy(local),
+      probe: attempt => attempt === 2 ? new Error("Transient module read failure") : undefined,
+    });
+    await f.lifecycle.stop([app]);
+    await f.lifecycle.launch([app]);
+    assert.deepEqual(f.launches, [["explorer.exe", [path.join(sunbirdDir, "sunbird.exe")]]]);
+    assert.equal(f.probes.length, 4);
+  });
+
+test("cancelling a startup module read aborts instead of retrying", async () => {
+  const controller = new AbortController();
+  const f = sunbirdFixture({
+    loaded: true,
+    probe: attempt => { if (attempt === 2) controller.abort(); },
+  });
+  await f.lifecycle.stop([PHOENIX]);
+  await assert.rejects(f.lifecycle.launch([PHOENIX], controller.signal), { name: "AbortError" });
+  assert.equal(f.probes.length, 2);
 });
 
 test("cleanup preserves detected Sunbird mode when the Phoenix process already exited", async () => {

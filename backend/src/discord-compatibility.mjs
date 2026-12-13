@@ -4,6 +4,10 @@ const messages = Object.freeze({
   DISCORD_UNAVAILABLE: "Brisa could not find a usable Discord installation. Install or update Discord, open it once to finish setup, then try again.",
   DISCORD_CHECK_FAILED: "Brisa could not verify the installed Discord client. Finish any Discord update, restart Discord, then try again.",
   DISCORD_CHANGED: "The selected Discord installation changed or is still updating. Finish updating Discord, open it once, then try again.",
+  DISCORD_IDLE_NO_STABLE: "Open your Discord client or install Discord Stable, then try Connect again.",
+  SUNBIRD_MISMATCH: "Sunbird points to a different Discord installation. Select your Phoenix installation in Sunbird, then try again.",
+  SUNBIRD_INCOMPLETE: "Brisa could not verify the Sunbird installation. Repair or reinstall Sunbird, then try again.",
+  SUNBIRD_CHECK_FAILED: "Brisa could not check if Phoenix is running with Sunbird. Wait for Discord to finish opening, then try again.",
 });
 
 export class DiscordCompatibilityError extends Error {

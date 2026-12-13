@@ -649,9 +649,13 @@ public partial class MainWindow : Window
     private bool CheckDiscordOpen() => IsDiscordRunning?.Invoke()
         ?? (_state.Snapshot?.DiscordRunning == true || (_backend is BackendClient && IsAnyDiscordProcessRunning()));
 
+    // Keep the confirmation prompt in sync with backend/src/discord-clients.mjs.
+    private static readonly string[] DiscordClientProcessNames =
+        ["Discord", "DiscordPTB", "DiscordCanary", "DiscordDevelopment", "Vesktop", "Equibop", "Legcord"];
+
     private static bool IsAnyDiscordProcessRunning()
     {
-        foreach (var name in new[] { "Discord", "DiscordPTB", "DiscordCanary", "DiscordDevelopment", "Vesktop", "Equibop", "Legcord" })
+        foreach (var name in DiscordClientProcessNames)
         {
             System.Diagnostics.Process[] processes;
             try { processes = System.Diagnostics.Process.GetProcessesByName(name); }

@@ -501,7 +501,7 @@ export function createBackend(deps, paths) {
     return normalized;
   };
 
-  const rollbackStart = async (apps) => {
+  const rollbackStart = async (apps, { verifyExistingClients = false } = {}) => {
     // Sinal próprio desta limpeza: o sinal do connect já está abortado quando o rollback roda,
     // e reaproveitá-lo faria o stop desistir antes de encerrar o túnel.
     const cleanupController = new AbortController();
@@ -531,6 +531,9 @@ export function createBackend(deps, paths) {
       if (!restored.reliable || restored.active) return false;
       // Rollback must restore the application as well as its normal route.
       try { apps = refreshApps(apps, await discordApps()); } catch {}
+      // Sunbird preflight refused before this stop could safely close Phoenix.
+      // Trying launch here would run another stop with the same unverified mode.
+      if (verifyExistingClients) return await deps.discordRunning(apps);
       await deps.launchDiscord(apps);
       return true;
     } catch { return false; }
@@ -935,12 +938,13 @@ export function createBackend(deps, paths) {
               try { await deps.launchDiscord(apps); restored = true; } catch { restored = false; }
             }
             return { success: false, code: "SDK_INSTALL_SUPERVISION_LOST",
-              code: "SDK_INSTALL_SUPERVISION_LOST",
               message: `${APP_MESSAGES.SDK_INSTALL_STAYS_OPEN}${restored || !apps.length ? "" : " " + APP_MESSAGES.SDK_INSTALL_DISCORD_CLOSED}` };
           }
           if (!operation.isCurrent()) return await cancelledStart(apps);
           const failedStage = stage;
-          const cleaned = await rollbackStart(apps);
+          const verifyExistingClients = failedStage === "closing-discord" && error instanceof DiscordCompatibilityError &&
+            ["SUNBIRD_MISMATCH", "SUNBIRD_INCOMPLETE", "SUNBIRD_CHECK_FAILED"].includes(error.code);
+          const cleaned = await rollbackStart(apps, { verifyExistingClients });
           if (error instanceof DiscordCompatibilityError || error instanceof WireSockSetupError) {
             const failure = error instanceof WireSockSetupError ? wireSockSetupFailure(error) : discordCompatibilityFailure(error);
             return { ...failure, message: cleaned ? failure.message
