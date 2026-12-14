@@ -44,7 +44,10 @@ jobs:
       - name: Run offline tests
         run: python packaging/test.py
       - name: Package installer, portable app and source
-        run: python packaging/package.py
+        run: |
+          [xml]$project = Get-Content -Raw src/Brisa/Brisa.csproj
+          $version = $project.SelectSingleNode('/Project/PropertyGroup/Version').InnerText
+          python packaging/package.py --version $version
       - name: Exercise isolated portable update
         run: python packaging/update_smoke.py
       - name: Validate release files

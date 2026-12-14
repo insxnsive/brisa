@@ -1,5 +1,13 @@
 # Changes
 
+## 1.0.6
+
+- Brisa now supports Discord Phoenix (`DiscordDevelopment.exe`).
+- Connect restarts the Discord clients you already have open. If Discord is closed, Connect opens Stable.
+- Phoenix reopens with Sunbird if it was running with Sunbird before Connect.
+- The tunnel now includes Phoenix's voice helper, `discord_media.exe`.
+- Brisa gives a more specific error when it cannot verify Sunbird's setup or find Stable for a fresh launch.
+
 ## 1.0.5
 
 - When Proton rejects the built-in client version with code 5001, 5003, or 5005, Brisa fetches the current Linux client version from upstream, retries the request, and caches the new version only after Proton accepts it. If a cached version is later rejected, Brisa deletes the cache and falls back to the built-in version. Release builds also stamp the current upstream client version into the helper when packaged.
