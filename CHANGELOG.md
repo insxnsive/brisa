@@ -1,5 +1,13 @@
 # Changes
 
+## 1.0.7
+
+- Connect now finds Discord Phoenix when it is installed in the Stable folder, where Discord puts it for Nitro users. Brisa used to miss the open client and pick the old one.
+- If Discord is closed, Connect opens the version you use: Phoenix if you switched to it, or the regular client if you didn't or switched back.
+- Brisa keeps track of Phoenix when it updates while you are connected.
+- If you switch between Phoenix and the regular client while connected, Brisa stops showing you as connected. Disconnect then reopens the client you switched to.
+- Standalone Phoenix is found again now that its program is called `Discord.exe`. It still reopens with Sunbird if it was running with Sunbird before Connect.
+
 ## 1.0.6
 
 - Brisa now supports Discord Phoenix (`DiscordDevelopment.exe`).
