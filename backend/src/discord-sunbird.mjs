@@ -1,6 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
-import { phoenixFlavour, phoenixInstallRoot } from "./discord-clients.mjs";
+import { isStandalonePhoenix, phoenixInstallRoot } from "./discord-clients.mjs";
 import { DiscordCompatibilityError } from "./discord-compatibility.mjs";
 
 const win = path.win32;
@@ -14,12 +14,7 @@ export function createSunbirdPolicy(localAppData, files = fs) {
   const executable = win.join(sunbirdDir, "sunbird.exe");
   const modulePath = win.join(sunbirdDir, "phoenix.dll");
   const config = win.join(sunbirdDir, "discord.txt");
-  const matches = app => {
-    const directory = win.dirname(app);
-    return win.basename(app).toLowerCase() === `${phoenixFlavour.toLowerCase()}.exe` &&
-      (samePath(directory, phoenixRoot) ||
-        (samePath(win.dirname(directory), phoenixRoot) && /^app-[^\\/]+$/i.test(win.basename(directory))));
-  };
+  const matches = app => isStandalonePhoenix(app, localAppData);
 
   return {
     matches,

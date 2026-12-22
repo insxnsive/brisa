@@ -347,6 +347,52 @@ test("a staged Discord update does not hide the old running client", async () =>
   assert.equal(snapshot.connected, true);
 });
 
+for (const [name, first, second, followed] of [
+  ["a Phoenix update", "phoenix-2.0.101652", "phoenix-2.0.101989", true],
+  ["a switch from Phoenix to the other build", "phoenix-2.0.101989", "app-1.0.9275", false],
+  ["a switch to Phoenix", "app-1.0.9275", "phoenix-2.0.101989", false],
+]) {
+  test(`${name} during a session is closed and reopened by disconnect`, async () => {
+    const [before, after] = [first, second].map(build => `C:\\Discord\\${build}\\Discord.exe`);
+    let current = before;
+    const { backend, calls, files, setInspection } = harness({
+      discoverDiscord: async () => [current],
+      start: async () => setInspection({ active: true, owned: true, reliable: true }),
+      discordRunning: async apps => apps.includes(current),
+    });
+    files.set(String.raw`C:\native-data\wireguard.conf`, goodConfig);
+    assert.equal((await backend.execute("connect", {})).success, true);
+    current = after;
+    // A switched client was not selected for this tunnel, so its status must not read as connected.
+    assert.equal((await backend.execute("snapshot", {})).discordRunning, followed);
+    assert.equal((await backend.execute("disconnect", {})).success, true);
+    assert.deepEqual(calls.filter(call => call[0] === "close-discord").at(-1)[1], [after]);
+    assert.deepEqual(calls.filter(call => call[0] === "launch").at(-1)[1], [after]);
+  });
+}
+
+for (const rollback of [false, true]) {
+  test(`the closed client is reopened even when the other build is configured (rollback: ${rollback})`, async () => {
+    const open = String.raw`C:\Discord\app-1.0.9275\Discord.exe`;
+    const configured = String.raw`C:\Discord\phoenix-2.0.101989\Discord.exe`;
+    let closed = false;
+    const { backend, calls, files, setInspection } = harness({
+      // Discovery reports the open client, or the configured build once nothing is open.
+      discoverDiscord: async () => [closed ? configured : open],
+      stopDiscord: async () => { closed = true; },
+      launchDiscord: async apps => { calls.push(["launch", apps]); closed = false; },
+      start: async () => {
+        if (rollback) throw new Error("synthetic startup failure");
+        setInspection({ active: true, owned: true, reliable: true });
+      },
+    });
+    files.set(String.raw`C:\native-data\wireguard.conf`, goodConfig);
+    assert.equal((await backend.execute("connect", {})).success, !rollback);
+    if (!rollback) assert.equal((await backend.execute("disconnect", {})).success, true);
+    assert.deepEqual(calls.filter(call => call[0] === "launch").map(call => call[1]), rollback ? [[open]] : [[open], [open]]);
+  });
+}
+
 test("rollback rediscovers Discord when startup throws without an active tunnel", async () => {
   const old = String.raw`C:\Discord\app-1.0.9258\Discord.exe`;
   const updated = String.raw`C:\Discord\app-1.0.9259\Discord.exe`;
