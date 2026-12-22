@@ -5,18 +5,17 @@ import { renderSupportLog } from "./support-log.mjs";
 import { WireSockStartError } from "./wiresock-start-result.mjs";
 import { probeWireSock } from "./wiresock-probe.mjs";
 import { DiscordCompatibilityError, discordCompatibilityFailure } from "./discord-compatibility.mjs";
+import { sameDiscordClient, sameDiscordInstall } from "./discord-clients.mjs";
 
 const METHODS = new Set(["captcha", "ownership-email", "ownership-sms"]);
 const COMMANDS = new Set(["snapshot", "login", "logout", "optimize", "connect", "disconnect", "importConfig", "cancel", "diagnostics", "progress", "waitForIdle", "routePings"]);
 const USERNAME_CACHE_TTL_MS = 60_000;
 const EMPTY_USERNAME_CACHE_TTL_MS = 15_000;
-const installRoot = app => {
-  const dir = path.win32.dirname(app);
-  return (/^app-[^\\/]+$/i.test(path.win32.basename(dir)) ? path.win32.dirname(dir) : dir).toLowerCase();
-};
-const refreshApps = (apps, fresh) => apps.map(app => fresh.find(candidate =>
-  path.win32.basename(candidate).toLowerCase() === path.win32.basename(app).toLowerCase()
-  && installRoot(candidate) === installRoot(app)) ?? app);
+const refreshApps = (apps, fresh) => apps.map(app => fresh.find(candidate => sameDiscordClient(candidate, app)) ?? app);
+// The user can switch between app-* and phoenix-* while the tunnel is up. Before Disconnect
+// closes anything, follow the switch, so that it does not reopen the client they left.
+const followSwitchedApps = (apps, fresh) => [...new Set(refreshApps(apps, fresh).map(app =>
+  fresh.includes(app) ? app : fresh.find(candidate => sameDiscordInstall(candidate, app)) ?? app))];
 
 // Helper and vendor prose is untrusted. No pattern-based redactor can reliably
 // recognize a bare credential, path, username, or token URL in that prose.
@@ -985,7 +984,7 @@ export function createBackend(deps, paths) {
         // Squirrel updates replace the versioned app directory while the tunnel stays up.
         // Resolve the current executable before cleanup and again before relaunch.
         if (apps.length) {
-          try { apps = refreshApps(apps, await discordApps()); } catch {}
+          try { apps = followSwitchedApps(apps, await discordApps()); } catch {}
         }
         try {
           stage = "closing-discord";

@@ -2,7 +2,7 @@ import { execFile as nodeExecFile, spawn as nodeSpawn } from "node:child_process
 import path from "node:path";
 import { powerShellCommandArgs } from "./network/powershell.ts";
 import { isUsableWindowsDiscordExecutable } from "./network/windows-discord-install.ts";
-import { discordMediaPath } from "./discord-clients.mjs";
+import { discordBuild, discordMediaPath, sameDiscordClient } from "./discord-clients.mjs";
 import { DiscordCompatibilityError } from "./discord-compatibility.mjs";
 
 const win = path.win32;
@@ -78,7 +78,9 @@ function validateApps(apps) {
 export function discordAllowedApps(apps, isUsableExecutable = isUsableWindowsDiscordExecutable) {
   const executables = validateApps(apps);
   const appDirs = executables.map(win.dirname);
-  const roots = appDirs.map(dir => /^app-[^\\/]+$/i.test(win.basename(dir)) ? win.dirname(dir) : dir);
+  const builds = executables.map(discordBuild);
+  const roots = builds.map(build => build.root);
+  const phoenixRoots = builds.filter(build => build.versioned && build.kind === "phoenix").map(build => `${build.root}\\`);
   return {
     executables,
     executableNames: [...new Map(executables.map(value => [key(win.basename(value)), win.basename(value)])).values()],
@@ -87,6 +89,10 @@ export function discordAllowedApps(apps, isUsableExecutable = isUsableWindowsDis
     // WireSock accepts full paths. A bare media name also matches other clients' helpers.
     mediaPaths: [...new Map(executables.map(discordMediaPath).filter(file => file && isUsableExecutable(file))
       .map(file => [key(file), file])).values()],
+    // A Phoenix update during a session moves discord_media.exe to a new phoenix-* folder.
+    // WireSock takes a folder as "everything inside it". The trailing separator keeps
+    // Discord\ from also matching DiscordPhoenix or DiscordPTB.
+    phoenixRoots: [...new Map(phoenixRoots.map(root => [key(root), root])).values()],
   };
 }
 
@@ -202,7 +208,6 @@ export function createDiscordLifecycle(options = {}) {
     const exact = new Set(allowed.executables.map(key));
     const updaters = new Set(allowed.updaterPaths.map(key));
     const media = new Set(allowed.mediaPaths.map(key));
-    const roots = allowed.updaterPaths.map(win.dirname);
     const appNames = new Set(allowed.executables.map(value => key(win.basename(value))));
     const knownPids = new Set(processes.filter(p => p.executablePath && (exact.has(key(p.executablePath)) || updaters.has(key(p.executablePath)))).map(p => p.pid));
     for (const process of processes) {
@@ -218,11 +223,13 @@ export function createDiscordLifecycle(options = {}) {
       if (!process.executablePath) return false;
       const processKey = key(process.executablePath);
       if (exact.has(processKey) || updaters.has(processKey) || media.has(processKey)) return true;
-      if (!appNames.has(process.name.toLowerCase()) || !appNames.has(key(win.basename(process.executablePath)))) return false;
-      return roots.some(root => {
-        const relative = win.relative(root, process.executablePath);
-        return relative && !relative.startsWith("..") && !win.isAbsolute(relative) && /^app-[^\\/]+$/i.test(win.dirname(relative));
-      });
+      const name = win.basename(process.executablePath);
+      if (key(process.name) !== key(name) || !discordBuild(process.executablePath).versioned) return false;
+      // Another version of a selected client, or that version's media helper. The other
+      // kind of build in the same folder is a different client and stays untouched.
+      return allowed.executables.some(app => sameDiscordClient(app, process.executablePath) ||
+        (discordMediaPath(app) && key(name) === "discord_media.exe" &&
+          sameDiscordClient(app, win.join(win.dirname(process.executablePath), win.basename(app)))));
     });
     return { allowed, owned };
   };

@@ -297,7 +297,7 @@ function sunbirdFixture({
   loaded, loadedAfterLaunch = loaded, app = PHOENIX,
   sunbird = createSunbirdPolicy(LOCAL, sunbirdFiles()), probe,
 }) {
-  const base = fixture([{ ProcessId: 61, Name: "DiscordDevelopment.exe", ExecutablePath: app }]);
+  const base = fixture([{ ProcessId: 61, Name: path.win32.basename(app), ExecutablePath: app }]);
   const launches = [];
   const probes = [];
   const lifecycle = createDiscordLifecycle({
@@ -311,7 +311,7 @@ function sunbirdFixture({
       }
       if (launches.length && script.includes("ConvertTo-Json")) {
         return queueMicrotask(() => callback(null, JSON.stringify([
-          { ProcessId: 62, Name: "DiscordDevelopment.exe", ExecutablePath: app },
+          { ProcessId: 62, Name: path.win32.basename(app), ExecutablePath: app },
         ])));
       }
       return base.execFile(file, args, options, callback);
@@ -425,4 +425,72 @@ test("cleanup preserves detected Sunbird mode when the Phoenix process already e
   await f.lifecycle.stop([PHOENIX], undefined, { cleanup: true });
   await f.lifecycle.launch([PHOENIX]);
   assert.deepEqual(f.launches, [["explorer.exe", [SUNBIRD]]]);
+});
+
+const STABLE_PHOENIX = String.raw`C:\Users\fixture\AppData\Local\Discord\phoenix-2.0.101989\Discord.exe`;
+const STABLE_PHOENIX_OLD = String.raw`C:\Users\fixture\AppData\Local\Discord\phoenix-2.0.101652\Discord.exe`;
+const STANDALONE = path.win32.join(PHOENIX_ROOT, "Discord.exe");
+const mediaOf = app => path.win32.join(path.win32.dirname(app), "discord_media.exe");
+const row = (ProcessId, ExecutablePath) => ({ ProcessId, Name: path.win32.basename(ExecutablePath), ExecutablePath });
+
+test("Phoenix in the Stable folder is tunnelled with its media helper and its later versions", () => {
+  const allowed = discordAllowedApps([STABLE_PHOENIX], file => file === mediaOf(STABLE_PHOENIX));
+  assert.deepEqual(allowed.appDirs, [path.win32.dirname(STABLE_PHOENIX)]);
+  assert.deepEqual(allowed.mediaPaths, [mediaOf(STABLE_PHOENIX)]);
+  assert.deepEqual(allowed.updaterPaths, [UPDATE]);
+  assert.deepEqual(allowed.phoenixRoots, [String.raw`C:\Users\fixture\AppData\Local\Discord` + "\\"]);
+  assert.equal(STANDALONE.startsWith(allowed.phoenixRoots[0]), false);
+  for (const app of [APP, PHOENIX, STANDALONE]) assert.deepEqual(discordAllowedApps([app]).phoenixRoots, []);
+});
+
+test("stopping one Discord.exe leaves every other client with that name open", async () => {
+  const clients = [row(71, APP), row(72, STABLE_PHOENIX_OLD), row(73, mediaOf(STABLE_PHOENIX_OLD)),
+    row(74, STABLE_PHOENIX), row(75, STANDALONE), row(76, mediaOf(STANDALONE))];
+  for (const [app, expected] of [[APP, [71]], [STABLE_PHOENIX, [72, 73, 74]], [STANDALONE, [75, 76]]]) {
+    const killed = [];
+    const f = fixture(clients);
+    const execFile = (file, args, options, callback) => {
+      const script = args[args.indexOf("-Command") + 1];
+      const targets = [...script.matchAll(/-TargetPid (\d+)/g)].map(match => Number(match[1]));
+      if (!targets.length) {
+        return callback(null, JSON.stringify(f.processes().filter(process => !killed.includes(process.ProcessId))), "");
+      }
+      killed.push(...targets);
+      callback(null, "", "");
+    };
+    await createDiscordLifecycle({ execFile, isUsableExecutable: file => file === mediaOf(app), sleep: async () => {} }).stop([app]);
+    assert.deepEqual(killed, expected, app);
+  }
+});
+
+test("a running older Phoenix version selects the version that replaced it", async () => {
+  const lifecycle = createDiscordLifecycle({ execFile: fixture([row(81, STABLE_PHOENIX_OLD)]).execFile });
+  assert.deepEqual(await lifecycle.runningApps([APP, STABLE_PHOENIX, STANDALONE]), [STABLE_PHOENIX]);
+});
+
+test("the other build in the folder does not confirm a Phoenix relaunch", async () => {
+  let launched = false;
+  const base = fixture();
+  const lifecycle = createDiscordLifecycle({
+    execFile: (file, args, options, callback) => launched
+      ? callback(null, JSON.stringify([row(91, APP), row(92, STANDALONE)]), "") : base.execFile(file, args, options, callback),
+    spawn: () => { launched = true; return childThat(); },
+    sleep: async () => {}, maxAttempts: 3,
+  });
+  await assert.rejects(lifecycle.launch([STABLE_PHOENIX]), /did not start/);
+});
+
+for (const loaded of [true, false]) {
+  test(`standalone Phoenix named Discord.exe reopens ${loaded ? "through Sunbird" : "directly"}`, async () => {
+    const f = sunbirdFixture({ loaded, app: STANDALONE });
+    await f.lifecycle.stop([STANDALONE]);
+    await f.lifecycle.launch([STANDALONE]);
+    assert.deepEqual(f.killed, [61]);
+    assert.deepEqual(f.launches, [["explorer.exe", [loaded ? SUNBIRD : STANDALONE]]]);
+  });
+}
+
+test("Sunbird is only used for standalone Phoenix", () => {
+  const policy = createSunbirdPolicy(LOCAL, sunbirdFiles());
+  assert.deepEqual([PHOENIX, STANDALONE, APP, STABLE_PHOENIX].map(policy.matches), [true, true, false, false]);
 });

@@ -28,6 +28,8 @@ test("production wires scoped Discord restart, route proof and post-start settli
   assert.match(production, /discordRunning:/);
   assert.match(production, /verifyRoute:/);
   assert.match(production, /discordAllowedApps\(apps\)/);
+  assert.match(production, /\.\.\.scoped\.mediaPaths, \.\.\.scoped\.phoenixRoots\]/);
+  assert.match(production, /idleStableDiscord\(all, process\.env\.LOCALAPPDATA\)/);
   // The elevated child writes no files through the wrapper; no log path is handed over.
   assert.doesNotMatch(production, /logBase|logRoot|RedirectStandard/);
   assert.doesNotMatch(source, /RedirectStandard|stdout\.log|stderr\.log/);
